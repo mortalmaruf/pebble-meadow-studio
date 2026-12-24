@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "seriesTitle": "Pebble Meadow",
+  "world": "Pebble Meadow, a small green valley where animals talk and the sun always comes back after rain. No monsters, no villains, no scary moments. Storms are only gentle rain.",
+  "places": [
+    {
+      "id": "pebble-meadow",
+      "name": "Pebble Meadow",
+      "details": "wooden bridge, round houses"
+    },
+    {
+      "id": "tiny-river",
+      "name": "Tiny River",
+      "details": "shallow water, pebbles, sunny sandbar"
+    },
+    {
+      "id": "whispering-woods",
+      "name": "Whispering Woods",
+      "details": "friendly trees, glowing mushrooms"
+    },
+    {
+      "id": "honey-hill",
+      "name": "Honey Hill",
+      "details": "blueberry bushes, bee village"
+    },
+    {
+      "id": "mill-top",
+      "name": "Mill Top",
+      "details": "old windmill, Mrs. Hedge bakes bread"
+    }
+  ],
+  "mainCharactersRule": "FIXED visual descriptions that must be copied word for word into every future prompt.",
+  "mainCharacters": [
+    {
+      "id": "mimi",
+      "name": "Mimi",
+      "fixedVisualDescription": "curious orange bunny, big round eyes, blue scarf, asks lots of questions.",
+      "image": "./assets/mimi-mascot.jpg"
+    },
+    {
+      "id": "toto",
+      "name": "Toto",
+      "fixedVisualDescription": "slow, kind baby turtle, green shell, red cap, always keeps promises.",
+      "image": "./assets/toto-turtle.jpg"
+    }
+  ],
+  "supportingCharacters": [
+    {
+      "id": "grandpa-oak",
+      "name": "Grandpa Oak",
+      "details": "wise old tree, keeps the Lesson Jar"
+    },
+    {
+      "id": "pip",
+      "name": "Pip",
+      "details": "fast, cheerful squirrel"
+    },
+    {
+      "id": "lolo",
+      "name": "Lolo",
+      "details": "ladybug who writes the lesson"
+    },
+    {
+      "id": "mrs-hedge",
+      "name": "Mrs. Hedge",
+      "details": "kind hedgehog"
+    }
+  ],
+  "lessonsRule": "Used in rotation.",
+  "lessons": [
+    "sharing",
+    "waiting your turn",
+    "saying sorry",
+    "asking for help",
+    "trying again after a mistake",
+    "being brave with a new friend",
+    "listening to others",
+    "being thankful",
+    "keeping promises",
+    "helping someone who is sad"
+  ],
+  "narrator": "a friendly child's voice, slow and clear, short sentences, simple English words.",
+  "artRules": "rounded shapes, big eyes, soft light, pastel colours with bright accents. No sharp teeth, claws, dark shadows or scary faces.",
+  "musicRule": "soft, royalty-free music only, supplied by me. The app never chooses music itself."
+}

@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#FFF5DF">
+  <meta name="description" content="Pebble Meadow Studio — a cozy browser-only mobile studio app for the Pebble Meadow animated series.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>Pebble Meadow Studio</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" href="./assets/icon-192.png">
+  <link rel="apple-touch-icon" href="./assets/icon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <!-- ==================== HOME SCREEN ==================== -->
+    <main class="screen screen--home is-active" id="screen-home" aria-label="Home">
+      <header class="home-hero">
+        <div class="hero-sun" aria-hidden="true"></div>
+        <div class="mascot-frame">
+          <img
+            src="./assets/mimi-mascot.jpg"
+            alt="Mimi, a curious orange bunny with big round eyes and a blue scarf, waving hello"
+            class="mascot-img"
+            width="132"
+            height="132"
+          >
+        </div>
+        <h1 class="app-title">Pebble Meadow Studio</h1>
+        <p class="hero-greeting">Hi! I'm Mimi. Welcome to our sunny valley.</p>
+      </header>
+
+      <section class="home-actions" aria-label="Main menu">
+        <button type="button" class="big-btn big-btn--new" id="btn-new-episode" data-nav="new-episode">
+          <span class="big-btn__pic" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect x="10" y="12" width="38" height="44" rx="10" fill="#FFFDF7" stroke="#E27D32" stroke-width="3.5"/>
+              <path d="M19 25H39" stroke="#F4A261" stroke-width="3.5" stroke-linecap="round"/>
+              <path d="M19 35H33" stroke="#F4A261" stroke-width="3.5" stroke-linecap="round"/>
+              <circle cx="46" cy="20" r="11" fill="#FFD166" stroke="#E27D32" stroke-width="3"/>
+              <path d="M46 14.5V25.5M40.5 20H51.5" stroke="#8C3F08" stroke-width="3.2" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="big-btn__text">
+            <span class="big-btn__label">New episode</span>
+          </span>
+          <span class="big-btn__arrow" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M9 6L15 12L9 18" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </button>
+
+        <button type="button" class="big-btn big-btn--episodes" id="btn-my-episodes" data-nav="episodes">
+          <span class="big-btn__pic" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect x="8" y="16" width="48" height="36" rx="11" fill="#FFFDF7" stroke="#3B8E61" stroke-width="3.5"/>
+              <path d="M8 26H56" stroke="#8CD2A8" stroke-width="3.5"/>
+              <circle cx="17" cy="21" r="2.2" fill="#3B8E61"/>
+              <circle cx="25" cy="21" r="2.2" fill="#3B8E61"/>
+              <path d="M27 33.5L39 39.5L27 45.5V33.5Z" fill="#52B788" stroke="#2D6A4F" stroke-width="2.5" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <span class="big-btn__text">
+            <span class="big-btn__label">My episodes</span>
+          </span>
+          <span class="big-btn__badge" id="home-episode-count" aria-live="polite">0</span>
+          <span class="big-btn__arrow" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M9 6L15 12L9 18" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </button>
+
+        <button type="button" class="big-btn big-btn--bible" id="btn-series-bible" data-nav="bible">
+          <span class="big-btn__pic" aria-hidden="true">
+            <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M10 18C10 14.7 12.7 12 16 12H31V50H16C12.7 50 10 47.3 10 44V18Z" fill="#FFFDF7" stroke="#3A86C8" stroke-width="3.5" stroke-linejoin="round"/>
+              <path d="M54 18C54 14.7 51.3 12 48 12H33V50H48C51.3 50 54 47.3 54 44V18Z" fill="#EDF7FF" stroke="#3A86C8" stroke-width="3.5" stroke-linejoin="round"/>
+              <circle cx="21" cy="25" r="4" fill="#FFD166"/>
+              <path d="M16 37H25" stroke="#74B9EE" stroke-width="3" stroke-linecap="round"/>
+              <path d="M39 24H48M39 32H48M39 40H45" stroke="#74B9EE" stroke-width="3" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="big-btn__text">
+            <span class="big-btn__label">Series bible</span>
+          </span>
+          <span class="big-btn__arrow" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M9 6L15 12L9 18" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+        </button>
+      </section>
+
+      <section class="backup-card" aria-label="Backup and restore">
+        <div class="backup-card__header">
+          <h2 class="backup-card__title">Backup your studio</h2>
+          <p class="backup-card__hint">Saves your series bible &amp; episode list as a JSON file.</p>
+        </div>
+        <div class="backup-actions">
+          <button type="button" class="soft-btn soft-btn--export" id="btn-export-home" data-action="export">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 4V15M12 15L7.5 10.5M12 15L16.5 10.5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M5 18.5H19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+            <span>Export JSON</span>
+          </button>
+          <button type="button" class="soft-btn soft-btn--import" id="btn-import-home" data-action="import">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 15V4M12 4L7.5 8.5M12 4L16.5 8.5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M5 18.5H19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+            <span>Import JSON</span>
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== SERIES BIBLE SCREEN ==================== -->
+    <section class="screen screen--sub" id="screen-bible" aria-label="Series bible" hidden>
+      <header class="sub-header">
+        <button type="button" class="back-btn" id="btn-back-bible" data-nav="home" aria-label="Back to Home">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M15 6L9 12L15 18" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Home</span>
+        </button>
+        <div class="sub-header__titles">
+          <h1 class="sub-title">Series bible</h1>
+          <p class="sub-subtitle">Read-only in Part 1</p>
+        </div>
+      </header>
+
+      <div class="sub-content" id="bible-content">
+        <!-- Populated from ./data/series-bible.json and localStorage -->
+      </div>
+
+      <footer class="thumb-footer">
+        <button type="button" class="thumb-home-btn" data-nav="home">Back to Home</button>
+      </footer>
+    </section>
+
+    <!-- ==================== MY EPISODES SCREEN ==================== -->
+    <section class="screen screen--sub" id="screen-episodes" aria-label="My episodes" hidden>
+      <header class="sub-header">
+        <button type="button" class="back-btn" id="btn-back-episodes" data-nav="home" aria-label="Back to Home">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M15 6L9 12L15 18" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Home</span>
+        </button>
+        <div class="sub-header__titles">
+          <h1 class="sub-title">My episodes</h1>
+          <p class="sub-subtitle">Saved on this browser</p>
+        </div>
+      </header>
+
+      <div class="sub-content">
+        <div id="episodes-list-container">
+          <!-- Populated from localStorage -->
+        </div>
+
+        <section class="backup-card backup-card--sub" aria-label="Episode backup controls">
+          <div class="backup-card__header">
+            <h2 class="backup-card__title">Backup &amp; restore</h2>
+            <p class="backup-card__hint">Export or restore your series bible and episodes.</p>
+          </div>
+          <div class="backup-actions">
+            <button type="button" class="soft-btn soft-btn--export" id="btn-export-episodes" data-action="export">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 4V15M12 15L7.5 10.5M12 15L16.5 10.5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M5 18.5H19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+              </svg>
+              <span>Export JSON</span>
+            </button>
+            <button type="button" class="soft-btn soft-btn--import" id="btn-import-episodes" data-action="import">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M12 15V4M12 4L7.5 8.5M12 4L16.5 8.5" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M5 18.5H19" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+              </svg>
+              <span>Import JSON</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <footer class="thumb-footer">
+        <button type="button" class="thumb-home-btn" data-nav="home">Back to Home</button>
+      </footer>
+    </section>
+
+    <!-- ==================== NEW EPISODE (PART 1 NOTICE) ==================== -->
+    <section class="screen screen--sub" id="screen-new-episode" aria-label="New episode" hidden>
+      <header class="sub-header">
+        <button type="button" class="back-btn" id="btn-back-new-episode" data-nav="home" aria-label="Back to Home">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M15 6L9 12L15 18" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Home</span>
+        </button>
+        <div class="sub-header__titles">
+          <h1 class="sub-title">New episode</h1>
+          <p class="sub-subtitle">Coming in Part 2</p>
+        </div>
+      </header>
+
+      <div class="sub-content">
+        <div class="empty-card empty-card--warm">
+          <img
+            src="./assets/mimi-mascot.jpg"
+            alt="Mimi the bunny waving"
+            class="empty-mascot"
+            width="112"
+            height="112"
+          >
+          <h2 class="empty-card__title">Ready for Part 2!</h2>
+          <p class="empty-card__text">
+            Part 1 sets up the app shell, the Pebble Meadow series bible, your episode list, and JSON backup.
+            Story, video, and narration tools will be added in later parts.
+          </p>
+        </div>
+      </div>
+
+      <footer class="thumb-footer">
+        <button type="button" class="thumb-home-btn" data-nav="home">Back to Home</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- Hidden file input for JSON import -->
+  <input type="file" id="import-file-input" accept=".json,application/json" hidden>
+
+  <!-- Friendly toast notification -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
