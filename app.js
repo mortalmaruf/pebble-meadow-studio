@@ -1,5 +1,5 @@
 /* =========================================================
-   Pebble Meadow Studio — Part 1 App Logic
+   Pebble Meadow Studio — App Logic (Part 1 + Part 2)
    100% browser-only, localStorage persistence, JSON backup
    ========================================================= */
 
@@ -13,8 +13,7 @@
 
   const DEFAULT_BIBLE_URL = "./data/series-bible.json";
 
-  // Fallback copy of the default series bible in case the app is opened directly
-  // via file:// where fetch() of local JSON can be restricted by browser security.
+  // Fallback copy of the default series bible in case fetch() is unavailable.
   const FALLBACK_SERIES_BIBLE = {
     schemaVersion: 1,
     seriesTitle: "Pebble Meadow",
@@ -73,7 +72,12 @@
   const state = {
     seriesBible: null,
     episodes: [],
-    currentScreen: "home"
+    currentScreen: "home",
+    activeEpisodeId: null,
+    currentPick: null,
+    currentStoryPrompt: "",
+    currentFixRequest: "",
+    pendingDeleteEpisodeId: null
   };
 
   let toastTimer = null;
@@ -97,6 +101,10 @@
     } catch (_err) {
       return false;
     }
+  }
+
+  function saveEpisodes() {
+    safeWriteStorage(STORAGE_KEYS.EPISODES, state.episodes);
   }
 
   function isValidSeriesBible(obj) {
@@ -130,13 +138,45 @@
     return JSON.parse(JSON.stringify(FALLBACK_SERIES_BIBLE));
   }
 
+  function normalizeStoredEpisodes(list) {
+    return list.map(function (ep, idx) {
+      const copy = Object.assign({}, ep);
+      if (!copy.id) {
+        copy.id = "ep-legacy-" + idx + "-" + Date.now();
+      }
+      if (!Array.isArray(copy.scenes)) {
+        copy.scenes = [];
+      } else {
+        copy.scenes = copy.scenes.map(function (scene, sIdx) {
+          return Object.assign(
+            {
+              sceneNumber: sIdx + 1,
+              durationSeconds: 6,
+              narration: "",
+              flowPrompt: "",
+              clipDone: false
+            },
+            scene,
+            { clipDone: Boolean(scene && scene.clipDone) }
+          );
+        });
+      }
+      if (!copy.totalSeconds && copy.scenes.length) {
+        copy.totalSeconds = copy.scenes.reduce(function (sum, s) {
+          return sum + (Number(s.durationSeconds) || 0);
+        }, 0);
+      }
+      return copy;
+    });
+  }
+
   async function initData() {
     const savedEpisodes = safeReadStorage(STORAGE_KEYS.EPISODES);
     if (Array.isArray(savedEpisodes)) {
-      state.episodes = savedEpisodes;
+      state.episodes = normalizeStoredEpisodes(savedEpisodes);
     } else {
       state.episodes = [];
-      safeWriteStorage(STORAGE_KEYS.EPISODES, state.episodes);
+      saveEpisodes();
     }
 
     const savedBible = safeReadStorage(STORAGE_KEYS.SERIES_BIBLE);
@@ -148,7 +188,7 @@
     }
   }
 
-  // ---------- Toast ----------
+  // ---------- Toast & Clipboard ----------
 
   function showToast(message, isError) {
     const toast = document.getElementById("toast");
@@ -165,56 +205,7 @@
     }, 3200);
   }
 
-  // ---------- Navigation ----------
-
-  const SCREEN_MAP = {
-    home: "screen-home",
-    bible: "screen-bible",
-    episodes: "screen-episodes",
-    "new-episode": "screen-new-episode"
-  };
-
-  function showScreen(screenName, updateHash) {
-    const targetName = SCREEN_MAP[screenName] ? screenName : "home";
-    state.currentScreen = targetName;
-
-    Object.keys(SCREEN_MAP).forEach(function (name) {
-      const el = document.getElementById(SCREEN_MAP[name]);
-      if (!el) return;
-      const isTarget = name === targetName;
-      el.hidden = !isTarget;
-      el.classList.toggle("is-active", isTarget);
-    });
-
-    if (updateHash !== false) {
-      const nextHash = targetName === "home" ? "" : "#" + targetName;
-      if (window.location.hash !== nextHash) {
-        if (nextHash) {
-          window.location.hash = nextHash;
-        } else {
-          window.history.pushState(null, "", window.location.pathname + window.location.search);
-        }
-      }
-    }
-
-    window.scrollTo({ top: 0, behavior: "instant" });
-  }
-
-  function syncScreenFromHash() {
-    const hashName = window.location.hash.replace(/^#/, "");
-    showScreen(SCREEN_MAP[hashName] ? hashName : "home", false);
-  }
-
-  // ---------- Rendering: Series Bible ----------
-
-  function createEl(tag, className, text) {
-    const el = document.createElement(tag);
-    if (className) el.className = className;
-    if (typeof text === "string") el.textContent = text;
-    return el;
-  }
-
-  async function copyFixedDescription(characterName, text) {
+  async function copyTextToClipboard(text, successMessage) {
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
@@ -229,11 +220,96 @@
         document.execCommand("copy");
         document.body.removeChild(helper);
       }
-      showToast("Copied " + characterName + "'s fixed description!");
+      showToast(successMessage || "Copied!");
     } catch (_err) {
       showToast("Could not copy automatically.", true);
     }
   }
+
+  function createEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (typeof text === "string") el.textContent = text;
+    return el;
+  }
+
+  function getEpisodeById(id) {
+    return state.episodes.find(function (ep) {
+      return ep.id === id;
+    });
+  }
+
+  // ---------- Navigation ----------
+
+  const SCREEN_MAP = {
+    home: "screen-home",
+    bible: "screen-bible",
+    episodes: "screen-episodes",
+    "new-episode": "screen-new-episode",
+    episode: "screen-episode"
+  };
+
+  function showScreen(screenName, updateHash, episodeId) {
+    const targetName = SCREEN_MAP[screenName] ? screenName : "home";
+    state.currentScreen = targetName;
+
+    if (targetName === "new-episode") {
+      prepareNewEpisodeScreen();
+    } else if (targetName === "episode") {
+      if (episodeId) {
+        state.activeEpisodeId = episodeId;
+      }
+      const ep = getEpisodeById(state.activeEpisodeId);
+      if (!ep) {
+        showScreen("episodes", updateHash);
+        return;
+      }
+      renderEpisodeDetail(ep);
+    }
+
+    Object.keys(SCREEN_MAP).forEach(function (name) {
+      const el = document.getElementById(SCREEN_MAP[name]);
+      if (!el) return;
+      const isTarget = name === targetName;
+      el.hidden = !isTarget;
+      el.classList.toggle("is-active", isTarget);
+    });
+
+    if (updateHash !== false) {
+      let nextHash = "";
+      if (targetName === "episode" && state.activeEpisodeId) {
+        nextHash = "#episode/" + encodeURIComponent(state.activeEpisodeId);
+      } else if (targetName !== "home") {
+        nextHash = "#" + targetName;
+      }
+
+      if (window.location.hash !== nextHash) {
+        if (nextHash) {
+          window.location.hash = nextHash;
+        } else {
+          window.history.pushState(null, "", window.location.pathname + window.location.search);
+        }
+      }
+    }
+
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+
+  function syncScreenFromHash() {
+    const rawHash = window.location.hash.replace(/^#/, "");
+    if (rawHash.startsWith("episode/")) {
+      const epId = decodeURIComponent(rawHash.slice("episode/".length));
+      if (getEpisodeById(epId)) {
+        showScreen("episode", false, epId);
+        return;
+      }
+      showScreen("episodes", false);
+      return;
+    }
+    showScreen(SCREEN_MAP[rawHash] ? rawHash : "home", false);
+  }
+
+  // ---------- Rendering: Series Bible (Part 1) ----------
 
   function renderSeriesBible() {
     const container = document.getElementById("bible-content");
@@ -288,7 +364,7 @@
       const copyBtn = createEl("button", "copy-btn", "Copy " + char.name + "'s exact description");
       copyBtn.type = "button";
       copyBtn.addEventListener("click", function () {
-        copyFixedDescription(char.name, desc);
+        copyTextToClipboard(desc, "Copied " + char.name + "'s fixed description!");
       });
       card.appendChild(copyBtn);
 
@@ -326,9 +402,7 @@
     // 5. Lessons (in rotation)
     const lessonsSec = createEl("section", "bible-section");
     lessonsSec.appendChild(createEl("h2", "bible-section__heading", "Lessons"));
-    lessonsSec.appendChild(
-      createEl("p", "lessons-note", "Used in rotation across episodes:")
-    );
+    lessonsSec.appendChild(createEl("p", "lessons-note", "Used in rotation across episodes:"));
     const lessonList = createEl("ol", "lesson-list");
     bible.lessons.forEach(function (lesson, index) {
       const li = createEl("li", "lesson-item");
@@ -360,7 +434,14 @@
     container.appendChild(stack);
   }
 
-  // ---------- Rendering: My Episodes ----------
+  // ---------- Rendering: My Episodes (Part 1 + Part 2 Reopen & Delete) ----------
+
+  function getClipsDoneCount(ep) {
+    if (!ep || !Array.isArray(ep.scenes)) return 0;
+    return ep.scenes.filter(function (s) {
+      return Boolean(s && s.clipDone);
+    }).length;
+  }
 
   function renderEpisodes() {
     const container = document.getElementById("episodes-list-container");
@@ -397,26 +478,443 @@
     }
 
     const list = createEl("ul", "episodes-list");
-    state.episodes.forEach(function (ep, idx) {
+    // Show newest episode first
+    const ordered = state.episodes.slice().reverse();
+
+    ordered.forEach(function (ep, idx) {
       const li = createEl("li", "episode-card");
       const title =
         ep && typeof ep.title === "string" && ep.title.trim()
           ? ep.title.trim()
-          : "Episode " + (idx + 1);
+          : "Episode " + (state.episodes.length - idx);
+
       li.appendChild(createEl("h2", "episode-card__title", title));
 
-      const details = [];
-      if (ep && ep.lesson) details.push("Lesson: " + ep.lesson);
-      if (ep && ep.place) details.push("Place: " + ep.place);
-      if (details.length) {
-        li.appendChild(createEl("p", "episode-card__meta", details.join(" · ")));
+      const pills = createEl("div", "pill-row");
+      if (ep.lesson) {
+        pills.appendChild(createEl("span", "meta-pill meta-pill--apricot", ep.lesson));
       }
+      if (ep.place) {
+        pills.appendChild(createEl("span", "meta-pill meta-pill--sky", ep.place));
+      }
+      if (ep.totalSeconds) {
+        pills.appendChild(createEl("span", "meta-pill meta-pill--butter", ep.totalSeconds + "s"));
+      }
+      if (Array.isArray(ep.scenes) && ep.scenes.length) {
+        const doneCount = getClipsDoneCount(ep);
+        pills.appendChild(
+          createEl(
+            "span",
+            "meta-pill meta-pill--mint",
+            doneCount + "/" + ep.scenes.length + " clips done"
+          )
+        );
+      }
+      li.appendChild(pills);
+
+      if (ep.summary) {
+        li.appendChild(createEl("p", "episode-card__summary", ep.summary));
+      }
+
+      const actions = createEl("div", "episode-card__actions");
+      const openBtn = createEl("button", "soft-btn soft-btn--sky", "Open episode");
+      openBtn.type = "button";
+      openBtn.addEventListener("click", function () {
+        showScreen("episode", true, ep.id);
+      });
+
+      const deleteBtn = createEl("button", "soft-btn soft-btn--berry episode-card__delete-btn", "Delete");
+      deleteBtn.type = "button";
+      deleteBtn.addEventListener("click", function () {
+        openDeleteModal(ep.id);
+      });
+
+      actions.appendChild(openBtn);
+      actions.appendChild(deleteBtn);
+      li.appendChild(actions);
+
       list.appendChild(li);
     });
+
     container.appendChild(list);
   }
 
-  // ---------- Backup Export & Import ----------
+  // ---------- Part 2: New Episode Screen (Step 1 & Step 2) ----------
+
+  function formatUsageLabel(count) {
+    if (count === 0) return "Not used yet";
+    return count === 1 ? "Used 1 time (least used)" : "Used " + count + " times (least used)";
+  }
+
+  function prepareNewEpisodeScreen() {
+    const builder = window.PebbleEpisodeBuilder;
+    if (!builder || !state.seriesBible) return;
+
+    const pick = builder.pickNextLessonAndPlace(state.seriesBible, state.episodes);
+    state.currentPick = pick;
+    state.currentStoryPrompt = builder.buildStoryPrompt(state.seriesBible, state.episodes, pick);
+
+    const picksEl = document.getElementById("new-episode-picks");
+    if (picksEl) {
+      picksEl.innerHTML = "";
+
+      const lessonBox = createEl("div", "pick-box");
+      lessonBox.appendChild(createEl("span", "pick-box__label", "Chosen lesson"));
+      lessonBox.appendChild(createEl("span", "pick-box__value", pick.lesson));
+      lessonBox.appendChild(createEl("span", "pick-box__sub", formatUsageLabel(pick.lessonUsedCount)));
+
+      const placeBox = createEl("div", "pick-box");
+      placeBox.appendChild(createEl("span", "pick-box__label", "Chosen place"));
+      placeBox.appendChild(createEl("span", "pick-box__value", pick.place.name));
+      placeBox.appendChild(createEl("span", "pick-box__sub", formatUsageLabel(pick.placeUsedCount)));
+
+      picksEl.appendChild(lessonBox);
+      picksEl.appendChild(placeBox);
+    }
+
+    const previewEl = document.getElementById("story-prompt-preview");
+    if (previewEl) {
+      previewEl.textContent = state.currentStoryPrompt;
+    }
+
+    hideValidationErrors();
+  }
+
+  function hideValidationErrors() {
+    const box = document.getElementById("validation-error-box");
+    const list = document.getElementById("validation-error-list");
+    if (box) box.hidden = true;
+    if (list) list.innerHTML = "";
+    state.currentFixRequest = "";
+  }
+
+  function showValidationErrors(errors, fixRequest) {
+    const box = document.getElementById("validation-error-box");
+    const list = document.getElementById("validation-error-list");
+    if (!box || !list) return;
+
+    list.innerHTML = "";
+    errors.forEach(function (msg) {
+      list.appendChild(createEl("li", "", msg));
+    });
+    state.currentFixRequest = fixRequest || "";
+    box.hidden = false;
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function handleCheckAndSaveAnswer() {
+    const builder = window.PebbleEpisodeBuilder;
+    const input = document.getElementById("gemini-answer-input");
+    if (!builder || !input) return;
+
+    if (!state.currentPick && state.seriesBible) {
+      state.currentPick = builder.pickNextLessonAndPlace(state.seriesBible, state.episodes);
+    }
+
+    const result = builder.validateEpisodeAnswer(input.value, state.currentPick);
+    if (!result.ok) {
+      showValidationErrors(result.errors, result.fixRequest);
+      showToast("Please check the highlighted issues.", true);
+      return;
+    }
+
+    hideValidationErrors();
+    state.episodes.push(result.episode);
+    saveEpisodes();
+    renderEpisodes();
+
+    input.value = "";
+    showToast("Episode saved!");
+    showScreen("episode", true, result.episode.id);
+  }
+
+  // ---------- Part 2: Episode Detail Screen (Step 3) ----------
+
+  function updateEpisodeHeaderMeta(ep) {
+    const titleEl = document.getElementById("episode-screen-title");
+    const metaEl = document.getElementById("episode-screen-meta");
+    const doneCount = getClipsDoneCount(ep);
+    const totalScenes = Array.isArray(ep.scenes) ? ep.scenes.length : 0;
+
+    if (titleEl) {
+      titleEl.textContent = ep.title || "Episode";
+    }
+    if (metaEl) {
+      const parts = [];
+      if (ep.totalSeconds) parts.push(ep.totalSeconds + "s total");
+      parts.push(doneCount + "/" + totalScenes + " clips done");
+      metaEl.textContent = parts.join(" · ");
+    }
+  }
+
+  function renderEpisodeDetail(ep) {
+    const container = document.getElementById("episode-detail-content");
+    const builder = window.PebbleEpisodeBuilder;
+    if (!container || !ep) return;
+
+    updateEpisodeHeaderMeta(ep);
+    container.innerHTML = "";
+
+    const stack = createEl("div", "episode-stack");
+
+    // 1. Overview card
+    const overview = createEl("section", "ep-summary-card");
+    const pills = createEl("div", "pill-row");
+    if (ep.lesson) pills.appendChild(createEl("span", "meta-pill meta-pill--apricot", "Lesson: " + ep.lesson));
+    if (ep.place) pills.appendChild(createEl("span", "meta-pill meta-pill--sky", "Place: " + ep.place));
+    if (ep.totalSeconds) pills.appendChild(createEl("span", "meta-pill meta-pill--butter", ep.totalSeconds + "s"));
+    const donePill = createEl(
+      "span",
+      "meta-pill meta-pill--mint",
+      getClipsDoneCount(ep) + "/" + ep.scenes.length + " clips done"
+    );
+    donePill.id = "episode-clips-done-pill";
+    pills.appendChild(donePill);
+    overview.appendChild(pills);
+
+    if (ep.summary) {
+      overview.appendChild(createEl("p", "bible-section__body", ep.summary));
+    }
+
+    if (ep.grandpaOakLesson) {
+      const oak = createEl("p", "oak-quote");
+      const oakLabel = createEl("strong", "", "Grandpa Oak's lesson");
+      oak.appendChild(oakLabel);
+      oak.appendChild(document.createTextNode(ep.grandpaOakLesson));
+      overview.appendChild(oak);
+    }
+    stack.appendChild(overview);
+
+    // 2. Mimi & Toto Reference Picture Prompts
+    if (builder && state.seriesBible) {
+      const refPrompts = builder.buildReferenceImagePrompts(state.seriesBible);
+      const refSec = createEl("section", "bible-section bible-section--main");
+      refSec.appendChild(createEl("h2", "bible-section__heading", "Reference picture prompts"));
+      refSec.appendChild(
+        createEl(
+          "p",
+          "lessons-note",
+          "Use these prompts to generate matching Mimi and Toto reference images:"
+        )
+      );
+
+      const refList = createEl("div", "character-list");
+      refPrompts.forEach(function (item) {
+        const card = createEl("article", "character-card");
+        const top = createEl("div", "character-card__top");
+        if (item.image) {
+          const img = document.createElement("img");
+          img.src = item.image;
+          img.alt = item.name;
+          img.className = "character-avatar";
+          img.width = 78;
+          img.height = 78;
+          top.appendChild(img);
+        }
+        const meta = createEl("div");
+        meta.appendChild(createEl("h3", "character-name", item.name + " reference"));
+        meta.appendChild(createEl("span", "fixed-tag", "Reference image prompt"));
+        top.appendChild(meta);
+        card.appendChild(top);
+
+        card.appendChild(createEl("p", "prompt-block__text", item.prompt));
+
+        const copyBtn = createEl("button", "copy-btn", "Copy " + item.name + " image prompt");
+        copyBtn.type = "button";
+        copyBtn.id = "btn-copy-ref-" + item.id;
+        copyBtn.addEventListener("click", function () {
+          copyTextToClipboard(item.prompt, "Copied " + item.name + " reference prompt!");
+        });
+        card.appendChild(copyBtn);
+        refList.appendChild(card);
+      });
+
+      refSec.appendChild(refList);
+      stack.appendChild(refSec);
+    }
+
+    // 3. Scenes
+    stack.appendChild(createEl("h2", "section-heading", "Scenes (" + ep.scenes.length + ")"));
+
+    ep.scenes.forEach(function (scene, idx) {
+      const card = createEl("article", "scene-card" + (scene.clipDone ? " is-done" : ""));
+      card.id = "scene-card-" + (idx + 1);
+
+      const header = createEl("div", "scene-card__header");
+      const titleGroup = createEl("div", "scene-title-group");
+      titleGroup.appendChild(createEl("h3", "scene-number", "Scene " + (scene.sceneNumber || idx + 1)));
+      titleGroup.appendChild(
+        createEl("span", "scene-length-pill", (scene.durationSeconds || 6) + "s")
+      );
+      header.appendChild(titleGroup);
+
+      // Clip done tick button (>= 56px)
+      const doneBtn = createEl("button", "clip-done-btn");
+      doneBtn.type = "button";
+      doneBtn.id = "btn-clip-done-" + (idx + 1);
+      doneBtn.setAttribute("role", "checkbox");
+      doneBtn.setAttribute("aria-checked", scene.clipDone ? "true" : "false");
+
+      const checkBox = createEl("span", "clip-check-box");
+      checkBox.setAttribute("aria-hidden", "true");
+      checkBox.innerHTML = scene.clipDone
+        ? '<svg viewBox="0 0 24 24" fill="none"><path d="M5 13L9.5 17.5L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        : "";
+      doneBtn.appendChild(checkBox);
+      doneBtn.appendChild(createEl("span", "", "Clip done"));
+
+      doneBtn.addEventListener("click", function () {
+        scene.clipDone = !scene.clipDone;
+        saveEpisodes();
+        renderEpisodes();
+        card.classList.toggle("is-done", scene.clipDone);
+        doneBtn.setAttribute("aria-checked", scene.clipDone ? "true" : "false");
+        checkBox.innerHTML = scene.clipDone
+          ? '<svg viewBox="0 0 24 24" fill="none"><path d="M5 13L9.5 17.5L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+          : "";
+        const pill = document.getElementById("episode-clips-done-pill");
+        if (pill) {
+          pill.textContent = getClipsDoneCount(ep) + "/" + ep.scenes.length + " clips done";
+        }
+        updateEpisodeHeaderMeta(ep);
+        showToast(
+          scene.clipDone
+            ? "Scene " + (idx + 1) + " marked done!"
+            : "Scene " + (idx + 1) + " unmarked."
+        );
+      });
+
+      header.appendChild(doneBtn);
+      card.appendChild(header);
+
+      // Narration block + copy button
+      const narrBlock = createEl("div", "prompt-block");
+      narrBlock.appendChild(createEl("span", "prompt-block__label", "Narration"));
+      narrBlock.appendChild(createEl("p", "prompt-block__text", scene.narration || ""));
+      const copyNarrBtn = createEl("button", "copy-btn copy-btn--mint", "Copy narration");
+      copyNarrBtn.type = "button";
+      copyNarrBtn.addEventListener("click", function () {
+        copyTextToClipboard(scene.narration || "", "Copied Scene " + (idx + 1) + " narration!");
+      });
+      narrBlock.appendChild(copyNarrBtn);
+      card.appendChild(narrBlock);
+
+      // Google Flow prompt block + copy button
+      const flowBlock = createEl("div", "prompt-block");
+      flowBlock.appendChild(createEl("span", "prompt-block__label", "Google Flow video prompt"));
+      flowBlock.appendChild(
+        createEl("p", "prompt-block__text prompt-block__text--flow", scene.flowPrompt || "")
+      );
+      const copyFlowBtn = createEl("button", "copy-btn copy-btn--sky", "Copy Flow prompt");
+      copyFlowBtn.type = "button";
+      copyFlowBtn.addEventListener("click", function () {
+        copyTextToClipboard(scene.flowPrompt || "", "Copied Scene " + (idx + 1) + " Flow prompt!");
+      });
+      flowBlock.appendChild(copyFlowBtn);
+      card.appendChild(flowBlock);
+
+      stack.appendChild(card);
+    });
+
+    // 4. Title, Description & Hashtags with copy buttons
+    const metaCard = createEl("section", "meta-copy-card");
+    metaCard.appendChild(createEl("h2", "bible-section__heading", "Title, description & hashtags"));
+
+    const titleField = createEl("div", "meta-field");
+    titleField.appendChild(createEl("span", "prompt-block__label", "Title"));
+    titleField.appendChild(createEl("p", "prompt-block__text", ep.title || ""));
+    const copyTitleBtn = createEl("button", "copy-btn", "Copy title");
+    copyTitleBtn.type = "button";
+    copyTitleBtn.id = "btn-copy-ep-title";
+    copyTitleBtn.addEventListener("click", function () {
+      copyTextToClipboard(ep.title || "", "Copied title!");
+    });
+    titleField.appendChild(copyTitleBtn);
+    metaCard.appendChild(titleField);
+
+    const descField = createEl("div", "meta-field");
+    descField.appendChild(createEl("span", "prompt-block__label", "Description"));
+    descField.appendChild(createEl("p", "prompt-block__text", ep.description || ""));
+    const copyDescBtn = createEl("button", "copy-btn", "Copy description");
+    copyDescBtn.type = "button";
+    copyDescBtn.id = "btn-copy-ep-description";
+    copyDescBtn.addEventListener("click", function () {
+      copyTextToClipboard(ep.description || "", "Copied description!");
+    });
+    descField.appendChild(copyDescBtn);
+    metaCard.appendChild(descField);
+
+    const hashtagsText = Array.isArray(ep.hashtags) ? ep.hashtags.join(" ") : String(ep.hashtags || "");
+    const hashField = createEl("div", "meta-field");
+    hashField.appendChild(createEl("span", "prompt-block__label", "Hashtags"));
+    hashField.appendChild(createEl("p", "prompt-block__text", hashtagsText));
+    const copyHashBtn = createEl("button", "copy-btn", "Copy hashtags");
+    copyHashBtn.type = "button";
+    copyHashBtn.id = "btn-copy-ep-hashtags";
+    copyHashBtn.addEventListener("click", function () {
+      copyTextToClipboard(hashtagsText, "Copied hashtags!");
+    });
+    hashField.appendChild(copyHashBtn);
+    metaCard.appendChild(hashField);
+
+    stack.appendChild(metaCard);
+
+    // 5. Delete episode button
+    const deleteBtn = createEl("button", "primary-action-btn primary-action-btn--berry", "Delete this episode");
+    deleteBtn.type = "button";
+    deleteBtn.id = "btn-delete-active-episode";
+    deleteBtn.addEventListener("click", function () {
+      openDeleteModal(ep.id);
+    });
+    stack.appendChild(deleteBtn);
+
+    container.appendChild(stack);
+  }
+
+  // ---------- Delete Confirmation Modal ----------
+
+  function openDeleteModal(episodeId) {
+    const ep = getEpisodeById(episodeId);
+    const modal = document.getElementById("delete-modal");
+    const textEl = document.getElementById("delete-modal-text");
+    if (!ep || !modal) return;
+
+    state.pendingDeleteEpisodeId = episodeId;
+    if (textEl) {
+      textEl.textContent =
+        'Remove "' + (ep.title || "this episode") + '" from My episodes? You can always keep a backup with Export JSON first.';
+    }
+    modal.hidden = false;
+  }
+
+  function closeDeleteModal() {
+    const modal = document.getElementById("delete-modal");
+    if (modal) modal.hidden = true;
+    state.pendingDeleteEpisodeId = null;
+  }
+
+  function confirmDeleteEpisode() {
+    const targetId = state.pendingDeleteEpisodeId;
+    if (!targetId) {
+      closeDeleteModal();
+      return;
+    }
+
+    state.episodes = state.episodes.filter(function (ep) {
+      return ep.id !== targetId;
+    });
+    saveEpisodes();
+    renderEpisodes();
+    closeDeleteModal();
+    showToast("Episode deleted.");
+
+    if (state.currentScreen === "episode" && state.activeEpisodeId === targetId) {
+      state.activeEpisodeId = null;
+      showScreen("episodes", true);
+    }
+  }
+
+  // ---------- Backup Export & Import (Part 1 + Part 2 episodes) ----------
 
   function exportBackupJson() {
     const payload = {
@@ -456,7 +954,6 @@
         let updatedBible = false;
         let updatedEpisodes = false;
 
-        // Full backup file format: { seriesBible, episodes }
         if (parsed && typeof parsed === "object" && ("seriesBible" in parsed || "episodes" in parsed)) {
           if (parsed.seriesBible !== undefined) {
             if (!isValidSeriesBible(parsed.seriesBible)) {
@@ -471,12 +968,11 @@
             if (!Array.isArray(parsed.episodes)) {
               throw new Error("Episodes list must be an array.");
             }
-            state.episodes = parsed.episodes;
-            safeWriteStorage(STORAGE_KEYS.EPISODES, state.episodes);
+            state.episodes = normalizeStoredEpisodes(parsed.episodes);
+            saveEpisodes();
             updatedEpisodes = true;
           }
         } else if (isValidSeriesBible(parsed)) {
-          // Also allow importing a standalone edited series-bible.json directly
           state.seriesBible = parsed;
           safeWriteStorage(STORAGE_KEYS.SERIES_BIBLE, state.seriesBible);
           updatedBible = true;
@@ -490,6 +986,16 @@
 
         renderSeriesBible();
         renderEpisodes();
+        if (state.currentScreen === "new-episode") {
+          prepareNewEpisodeScreen();
+        } else if (state.currentScreen === "episode") {
+          const ep = getEpisodeById(state.activeEpisodeId);
+          if (ep) {
+            renderEpisodeDetail(ep);
+          } else {
+            showScreen("episodes", true);
+          }
+        }
         showToast("Backup imported and saved!");
       } catch (err) {
         showToast("Import failed: " + (err && err.message ? err.message : "Invalid JSON file."), true);
@@ -527,6 +1033,67 @@
         }
       }
     });
+
+    const copyStoryBtn = document.getElementById("btn-copy-story-prompt");
+    if (copyStoryBtn) {
+      copyStoryBtn.addEventListener("click", function () {
+        if (!state.currentStoryPrompt) {
+          prepareNewEpisodeScreen();
+        }
+        copyTextToClipboard(
+          state.currentStoryPrompt,
+          "Prompt copied! Paste it into the Gemini app."
+        );
+      });
+    }
+
+    const checkAnswerBtn = document.getElementById("btn-check-answer");
+    if (checkAnswerBtn) {
+      checkAnswerBtn.addEventListener("click", handleCheckAndSaveAnswer);
+    }
+
+    const clearAnswerBtn = document.getElementById("btn-clear-answer");
+    if (clearAnswerBtn) {
+      clearAnswerBtn.addEventListener("click", function () {
+        const input = document.getElementById("gemini-answer-input");
+        if (input) {
+          input.value = "";
+          input.focus();
+        }
+        hideValidationErrors();
+      });
+    }
+
+    const copyFixBtn = document.getElementById("btn-copy-fix-request");
+    if (copyFixBtn) {
+      copyFixBtn.addEventListener("click", function () {
+        if (state.currentFixRequest) {
+          copyTextToClipboard(
+            state.currentFixRequest,
+            "Fix request copied! Paste it into Gemini."
+          );
+        }
+      });
+    }
+
+    const cancelDeleteBtn = document.getElementById("btn-cancel-delete");
+    if (cancelDeleteBtn) {
+      cancelDeleteBtn.addEventListener("click", closeDeleteModal);
+    }
+
+    const confirmDeleteBtn = document.getElementById("btn-confirm-delete");
+    if (confirmDeleteBtn) {
+      confirmDeleteBtn.addEventListener("click", confirmDeleteEpisode);
+    }
+
+    const deleteModal = document.getElementById("delete-modal");
+    if (deleteModal) {
+      deleteModal.addEventListener("click", function (event) {
+        if (event.target === deleteModal) {
+          closeDeleteModal();
+        }
+      });
+    }
 
     const importInput = document.getElementById("import-file-input");
     if (importInput) {

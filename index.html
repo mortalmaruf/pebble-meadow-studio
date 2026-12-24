@@ -126,7 +126,7 @@
         </button>
         <div class="sub-header__titles">
           <h1 class="sub-title">Series bible</h1>
-          <p class="sub-subtitle">Read-only in Part 1</p>
+          <p class="sub-subtitle">Read-only reference</p>
         </div>
       </header>
 
@@ -188,7 +188,7 @@
       </footer>
     </section>
 
-    <!-- ==================== NEW EPISODE (PART 1 NOTICE) ==================== -->
+    <!-- ==================== NEW EPISODE SCREEN (PART 2: STEP 1 & STEP 2) ==================== -->
     <section class="screen screen--sub" id="screen-new-episode" aria-label="New episode" hidden>
       <header class="sub-header">
         <button type="button" class="back-btn" id="btn-back-new-episode" data-nav="home" aria-label="Back to Home">
@@ -199,24 +199,80 @@
         </button>
         <div class="sub-header__titles">
           <h1 class="sub-title">New episode</h1>
-          <p class="sub-subtitle">Coming in Part 2</p>
+          <p class="sub-subtitle">Copy prompt to Gemini, paste answer back</p>
         </div>
       </header>
 
       <div class="sub-content">
-        <div class="empty-card empty-card--warm">
-          <img
-            src="./assets/mimi-mascot.jpg"
-            alt="Mimi the bunny waving"
-            class="empty-mascot"
-            width="112"
-            height="112"
-          >
-          <h2 class="empty-card__title">Ready for Part 2!</h2>
-          <p class="empty-card__text">
-            Part 1 sets up the app shell, the Pebble Meadow series bible, your episode list, and JSON backup.
-            Story, video, and narration tools will be added in later parts.
-          </p>
+        <div class="flow-stack">
+          <!-- Step 1: Picked lesson/place + Copy story prompt -->
+          <section class="flow-card flow-card--step1" aria-label="Step 1: Copy prompt for Gemini">
+            <div class="step-badge">Step 1</div>
+            <h2 class="flow-card__title">Get a story from Gemini</h2>
+            <p class="flow-card__hint">
+              Tap <strong>Copy prompt</strong>, paste it into the Gemini app, then bring Gemini's answer back to Step 2 below.
+            </p>
+
+            <div class="pick-grid" id="new-episode-picks">
+              <!-- Populated with chosen least-used lesson & place -->
+            </div>
+
+            <button type="button" class="primary-action-btn primary-action-btn--apricot" id="btn-copy-story-prompt">
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="2.4"/>
+                <path d="M5 15H4.5C3.4 15 2.5 14.1 2.5 13V4.5C2.5 3.4 3.4 2.5 4.5 2.5H13C14.1 2.5 15 3.4 15 4.5V5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+              </svg>
+              <span>Copy prompt</span>
+            </button>
+
+            <details class="prompt-details">
+              <summary class="prompt-details__summary">View full prompt</summary>
+              <pre class="prompt-preview" id="story-prompt-preview"></pre>
+            </details>
+          </section>
+
+          <!-- Step 2: Paste Gemini answer + Validate + Fix request -->
+          <section class="flow-card flow-card--step2" aria-label="Step 2: Paste Gemini answer">
+            <div class="step-badge step-badge--green">Step 2</div>
+            <h2 class="flow-card__title">Paste Gemini's answer</h2>
+            <p class="flow-card__hint">
+              Extra words or <code>```json</code> code blocks around the answer are completely fine.
+            </p>
+
+            <label class="sr-only" for="gemini-answer-input">Gemini JSON answer</label>
+            <textarea
+              id="gemini-answer-input"
+              class="answer-textarea"
+              rows="7"
+              placeholder="Paste Gemini's answer here..."
+              spellcheck="false"
+            ></textarea>
+
+            <div class="step2-actions">
+              <button type="button" class="primary-action-btn primary-action-btn--mint" id="btn-check-answer">
+                <span>Check &amp; save episode</span>
+              </button>
+              <button type="button" class="soft-btn soft-btn--import" id="btn-clear-answer">
+                <span>Clear box</span>
+              </button>
+            </div>
+
+            <!-- Validation error & Copy fix request box -->
+            <div class="fix-box" id="validation-error-box" hidden role="alert">
+              <h3 class="fix-box__title">A few things need fixing:</h3>
+              <ul class="fix-box__list" id="validation-error-list"></ul>
+              <p class="fix-box__note">
+                Tap below, paste this message back into Gemini, and then paste the fixed reply above.
+              </p>
+              <button type="button" class="primary-action-btn primary-action-btn--berry" id="btn-copy-fix-request">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <rect x="9" y="9" width="11" height="11" rx="2.5" stroke="currentColor" stroke-width="2.4"/>
+                  <path d="M5 15H4.5C3.4 15 2.5 14.1 2.5 13V4.5C2.5 3.4 3.4 2.5 4.5 2.5H13C14.1 2.5 15 3.4 15 4.5V5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+                </svg>
+                <span>Copy fix request</span>
+              </button>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -224,6 +280,45 @@
         <button type="button" class="thumb-home-btn" data-nav="home">Back to Home</button>
       </footer>
     </section>
+
+    <!-- ==================== EPISODE DETAIL SCREEN (PART 2: STEP 3) ==================== -->
+    <section class="screen screen--sub" id="screen-episode" aria-label="Episode details" hidden>
+      <header class="sub-header">
+        <button type="button" class="back-btn" id="btn-back-episode" data-nav="episodes" aria-label="Back to My episodes">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M15 6L9 12L15 18" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>List</span>
+        </button>
+        <div class="sub-header__titles">
+          <h1 class="sub-title" id="episode-screen-title">Episode</h1>
+          <p class="sub-subtitle" id="episode-screen-meta">Saved episode</p>
+        </div>
+      </header>
+
+      <div class="sub-content" id="episode-detail-content">
+        <!-- Populated dynamically with Reference Prompts, Scenes, and Metadata -->
+      </div>
+
+      <footer class="thumb-footer thumb-footer--split">
+        <button type="button" class="thumb-home-btn" data-nav="episodes">My episodes</button>
+        <button type="button" class="thumb-home-btn" data-nav="home">Home</button>
+      </footer>
+    </section>
+  </div>
+
+  <!-- In-app delete confirmation modal -->
+  <div class="modal-backdrop" id="delete-modal" hidden role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+    <div class="modal-sheet">
+      <h2 class="modal-sheet__title" id="delete-modal-title">Delete this episode?</h2>
+      <p class="modal-sheet__text" id="delete-modal-text">
+        This removes the episode from this browser's saved list.
+      </p>
+      <div class="modal-sheet__actions">
+        <button type="button" class="soft-btn soft-btn--import" id="btn-cancel-delete">Cancel</button>
+        <button type="button" class="primary-action-btn primary-action-btn--berry" id="btn-confirm-delete">Yes, delete</button>
+      </div>
+    </div>
   </div>
 
   <!-- Hidden file input for JSON import -->
@@ -232,6 +327,7 @@
   <!-- Friendly toast notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+  <script src="./episode-builder.js" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>
