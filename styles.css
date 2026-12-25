@@ -1358,6 +1358,271 @@ img {
   min-width: 104px;
 }
 
+/* ==================== PART 3: MEDIA, RECORDER, WARNINGS & STORAGE ==================== */
+.progress-bar-card {
+  background: linear-gradient(180deg, #E8F9EE 0%, #FFFFFF 100%);
+  border: 2px solid #9AD9B3;
+  border-radius: var(--radius-lg);
+  padding: 15px 16px;
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.progress-bar-card__text {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--mint-ink);
+}
+
+.ready-banner {
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #3E9866;
+  color: #FFFFFF;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 4px 12px rgba(62, 152, 102, 0.24);
+}
+
+.ready-banner__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.14rem;
+  font-weight: 700;
+}
+
+.ready-banner__sub {
+  margin: 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  opacity: 0.94;
+}
+
+.quota-alert {
+  padding: 14px;
+  border-radius: var(--radius-lg);
+  background: #FFE8E5;
+  border: 2px solid var(--berry-border);
+  color: var(--berry-ink);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quota-alert__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.quota-alert__text {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.media-warning {
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #FFEAE6;
+  border: 2px solid var(--berry-border);
+  color: var(--berry-ink);
+  font-size: 0.92rem;
+  font-weight: 800;
+  line-height: 1.45;
+}
+
+.media-subsection {
+  padding: 13px;
+  border-radius: 18px;
+  background: #FFFDF8;
+  border: 1.5px solid #EFE2CC;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.media-subsection--clip {
+  background: #F6FBFF;
+  border-color: #CEE5F8;
+}
+
+.media-subsection--voice {
+  background: #F6FCF8;
+  border-color: #CCEAD6;
+}
+
+.media-subsection__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.video-preview-wrap {
+  width: 100%;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #1F1915;
+  border: 2px solid #D7C8B3;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.video-preview {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+  background: #1F1915;
+}
+
+.audio-preview {
+  width: 100%;
+  height: 46px;
+  border-radius: 14px;
+}
+
+.media-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.media-btn-row--three {
+  grid-template-columns: 1fr 1fr;
+}
+
+.media-btn-row--three > :last-child {
+  grid-column: 1 / -1;
+}
+
+.meta-pill--ok {
+  background: #D6F5E3;
+  color: var(--mint-ink);
+}
+
+.meta-pill--warn {
+  background: #FFE5D1;
+  color: #7A3208;
+}
+
+.meta-pill--neutral {
+  background: #F2ECE1;
+  color: var(--ink-soft);
+}
+
+/* Voice Recorder Active State */
+.recorder-panel {
+  padding: 14px;
+  border-radius: 16px;
+  background: #FFF1EE;
+  border: 2px solid var(--berry-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.recorder-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-display);
+  font-size: 1.04rem;
+  font-weight: 700;
+  color: var(--berry-ink);
+}
+
+.recorder-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #D94136;
+  flex-shrink: 0;
+  animation: rec-pulse 1s ease-in-out infinite;
+}
+
+@keyframes rec-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.82); }
+}
+
+/* Music & Storage Cards */
+.music-card {
+  background: linear-gradient(180deg, #F5F2FF 0%, #FFFFFF 100%);
+  border: 2px solid #D7CCF5;
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.storage-card {
+  background: var(--surface);
+  border: 2px solid #EBDDC6;
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  box-shadow: var(--shadow-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.storage-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.storage-stat {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #FFFBF3;
+  border: 1.5px solid #EFE2CC;
+}
+
+.storage-stat__label {
+  display: block;
+  font-size: 0.76rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: var(--ink-muted);
+}
+
+.storage-stat__value {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.storage-note {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.soft-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+  transform: none;
+}
+
 /* ==================== MODAL SHEET ==================== */
 .modal-backdrop {
   position: fixed;

@@ -1,6 +1,7 @@
 /* =========================================================
-   Pebble Meadow Studio — App Logic (Part 1 + Part 2)
-   100% browser-only, localStorage persistence, JSON backup
+   Pebble Meadow Studio — App Logic (Part 1 + Part 2 + Part 3)
+   100% browser-only, localStorage for stories/bible,
+   IndexedDB for video clips, voices & music, JSON backup
    ========================================================= */
 
 (function () {
@@ -74,13 +75,39 @@
     episodes: [],
     currentScreen: "home",
     activeEpisodeId: null,
+    activeEpisodeMedia: { clips: {}, voices: {}, music: null, totalBytes: 0, count: 0 },
+    mediaSummary: { totalBytes: 0, byEpisode: {} },
+    storageEstimate: { usage: null, quota: null },
+    quotaErrorMessage: "",
     currentPick: null,
     currentStoryPrompt: "",
     currentFixRequest: "",
-    pendingDeleteEpisodeId: null
+    pendingMediaPick: null,
+    pendingConfirm: null,
+    recording: null
   };
 
   let toastTimer = null;
+  let activeObjectUrls = [];
+
+  // ---------- Object URL Hygiene ----------
+
+  function createManagedObjectUrl(blob) {
+    const url = URL.createObjectURL(blob);
+    activeObjectUrls.push(url);
+    return url;
+  }
+
+  function revokeAllObjectUrls() {
+    activeObjectUrls.forEach(function (url) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_err) {
+        // Ignore
+      }
+    });
+    activeObjectUrls = [];
+  }
 
   // ---------- Storage Helpers ----------
 
@@ -98,7 +125,12 @@
     try {
       window.localStorage.setItem(key, JSON.stringify(value));
       return true;
-    } catch (_err) {
+    } catch (err) {
+      if (window.PebbleMediaStore && window.PebbleMediaStore.isQuotaError(err)) {
+        state.quotaErrorMessage =
+          "Your phone is out of browser storage space! Please delete media from an older episode or free up space on your phone.";
+        showToast("Phone storage is full!", true);
+      }
       return false;
     }
   }
@@ -170,6 +202,41 @@
     });
   }
 
+  async function refreshMediaSummary() {
+    const store = window.PebbleMediaStore;
+    if (!store) return;
+    try {
+      const results = await Promise.all([
+        store.getAllMediaSummary(),
+        store.getStorageEstimate()
+      ]);
+      state.mediaSummary = results[0] || { totalBytes: 0, byEpisode: {} };
+      state.storageEstimate = results[1] || { usage: null, quota: null };
+    } catch (_err) {
+      // Keep previous summary if IndexedDB is temporarily unavailable
+    }
+  }
+
+  async function refreshActiveEpisodeMedia(episodeId) {
+    const store = window.PebbleMediaStore;
+    if (!store || !episodeId) {
+      state.activeEpisodeMedia = { clips: {}, voices: {}, music: null, totalBytes: 0, count: 0 };
+      return;
+    }
+    try {
+      const results = await Promise.all([
+        store.getEpisodeMediaMap(episodeId),
+        store.getAllMediaSummary(),
+        store.getStorageEstimate()
+      ]);
+      state.activeEpisodeMedia = results[0];
+      state.mediaSummary = results[1];
+      state.storageEstimate = results[2];
+    } catch (_err) {
+      state.activeEpisodeMedia = { clips: {}, voices: {}, music: null, totalBytes: 0, count: 0 };
+    }
+  }
+
   async function initData() {
     const savedEpisodes = safeReadStorage(STORAGE_KEYS.EPISODES);
     if (Array.isArray(savedEpisodes)) {
@@ -186,6 +253,8 @@
       state.seriesBible = await loadDefaultSeriesBible();
       safeWriteStorage(STORAGE_KEYS.SERIES_BIBLE, state.seriesBible);
     }
+
+    await refreshMediaSummary();
   }
 
   // ---------- Toast & Clipboard ----------
@@ -202,7 +271,7 @@
     }
     toastTimer = window.setTimeout(function () {
       toast.hidden = true;
-    }, 3200);
+    }, 3400);
   }
 
   async function copyTextToClipboard(text, successMessage) {
@@ -239,6 +308,26 @@
     });
   }
 
+  function getEpisodeMediaProgress(ep, mediaMap) {
+    const total = Array.isArray(ep && ep.scenes) ? ep.scenes.length : 0;
+    let clipsCount = 0;
+    let voicesCount = 0;
+
+    for (let i = 0; i < total; i++) {
+      if (mediaMap && mediaMap.clips && mediaMap.clips[i]) clipsCount++;
+      if (mediaMap && mediaMap.voices && mediaMap.voices[i]) voicesCount++;
+    }
+
+    const ready = total > 0 && clipsCount === total && voicesCount === total;
+    return {
+      total: total,
+      clipsCount: clipsCount,
+      voicesCount: voicesCount,
+      ready: ready,
+      label: "Clips " + clipsCount + "/" + total + ", voices " + voicesCount + "/" + total
+    };
+  }
+
   // ---------- Navigation ----------
 
   const SCREEN_MAP = {
@@ -249,12 +338,25 @@
     episode: "screen-episode"
   };
 
-  function showScreen(screenName, updateHash, episodeId) {
+  async function showScreen(screenName, updateHash, episodeId) {
     const targetName = SCREEN_MAP[screenName] ? screenName : "home";
+
+    // Stop any active mic recording when leaving the Episode screen
+    if (state.recording && targetName !== "episode") {
+      cancelVoiceRecording(true);
+    }
+
+    if (targetName !== "episode") {
+      revokeAllObjectUrls();
+    }
+
     state.currentScreen = targetName;
 
     if (targetName === "new-episode") {
       prepareNewEpisodeScreen();
+    } else if (targetName === "episodes") {
+      await refreshMediaSummary();
+      renderEpisodes();
     } else if (targetName === "episode") {
       if (episodeId) {
         state.activeEpisodeId = episodeId;
@@ -264,6 +366,8 @@
         showScreen("episodes", updateHash);
         return;
       }
+      state.quotaErrorMessage = "";
+      await refreshActiveEpisodeMedia(ep.id);
       renderEpisodeDetail(ep);
     }
 
@@ -434,20 +538,23 @@
     container.appendChild(stack);
   }
 
-  // ---------- Rendering: My Episodes (Part 1 + Part 2 Reopen & Delete) ----------
-
-  function getClipsDoneCount(ep) {
-    if (!ep || !Array.isArray(ep.scenes)) return 0;
-    return ep.scenes.filter(function (s) {
-      return Boolean(s && s.clipDone);
-    }).length;
-  }
+  // ---------- Rendering: My Episodes ----------
 
   function renderEpisodes() {
     const container = document.getElementById("episodes-list-container");
     const countBadge = document.getElementById("home-episode-count");
+    const storageSub = document.getElementById("episodes-storage-subtitle");
+    const store = window.PebbleMediaStore;
+
     if (countBadge) {
       countBadge.textContent = String(state.episodes.length);
+    }
+    if (storageSub && store) {
+      const totalBytes = (state.mediaSummary && state.mediaSummary.totalBytes) || 0;
+      storageSub.textContent =
+        totalBytes > 0
+          ? "Saved on browser · Media: " + store.formatBytes(totalBytes)
+          : "Saved on this browser";
     }
     if (!container) return;
 
@@ -478,7 +585,6 @@
     }
 
     const list = createEl("ul", "episodes-list");
-    // Show newest episode first
     const ordered = state.episodes.slice().reverse();
 
     ordered.forEach(function (ep, idx) {
@@ -500,16 +606,31 @@
       if (ep.totalSeconds) {
         pills.appendChild(createEl("span", "meta-pill meta-pill--butter", ep.totalSeconds + "s"));
       }
-      if (Array.isArray(ep.scenes) && ep.scenes.length) {
-        const doneCount = getClipsDoneCount(ep);
+
+      const epMedia =
+        state.mediaSummary && state.mediaSummary.byEpisode && state.mediaSummary.byEpisode[ep.id];
+      const totalScenes = Array.isArray(ep.scenes) ? ep.scenes.length : 0;
+      const clipCount = epMedia ? Object.keys(epMedia.clipScenes || {}).length : 0;
+      const voiceCount = epMedia ? Object.keys(epMedia.voiceScenes || {}).length : 0;
+
+      if (totalScenes > 0) {
         pills.appendChild(
           createEl(
             "span",
             "meta-pill meta-pill--mint",
-            doneCount + "/" + ep.scenes.length + " clips done"
+            "Clips " + clipCount + "/" + totalScenes + ", voices " + voiceCount + "/" + totalScenes
           )
         );
+        if (clipCount === totalScenes && voiceCount === totalScenes) {
+          pills.appendChild(createEl("span", "meta-pill meta-pill--ok", "Ready to build video"));
+        }
       }
+      if (epMedia && epMedia.totalBytes > 0 && store) {
+        pills.appendChild(
+          createEl("span", "meta-pill meta-pill--neutral", store.formatBytes(epMedia.totalBytes))
+        );
+      }
+
       li.appendChild(pills);
 
       if (ep.summary) {
@@ -526,7 +647,7 @@
       const deleteBtn = createEl("button", "soft-btn soft-btn--berry episode-card__delete-btn", "Delete");
       deleteBtn.type = "button";
       deleteBtn.addEventListener("click", function () {
-        openDeleteModal(ep.id);
+        openDeleteEpisodeModal(ep.id);
       });
 
       actions.appendChild(openBtn);
@@ -628,64 +749,874 @@
     showScreen("episode", true, result.episode.id);
   }
 
-  // ---------- Part 2: Episode Detail Screen (Step 3) ----------
+  // ---------- Part 3: Media Actions (Clips, Voices, Recording, Music) ----------
+
+  async function rerenderActiveEpisodeKeepingScroll() {
+    const ep = getEpisodeById(state.activeEpisodeId);
+    if (!ep) return;
+    const scrollY = window.scrollY;
+    await refreshActiveEpisodeMedia(ep.id);
+    renderEpisodeDetail(ep);
+    renderEpisodes();
+    window.scrollTo(0, scrollY);
+  }
+
+  function handleStorageError(err, fallbackMsg) {
+    const store = window.PebbleMediaStore;
+    if ((err && err.isQuotaError) || (store && store.isQuotaError(err))) {
+      state.quotaErrorMessage =
+        "Your phone is out of browser storage space! Please delete media from an older episode or free up space on your phone, then try again.";
+      showToast("Phone is out of storage space!", true);
+      const ep = getEpisodeById(state.activeEpisodeId);
+      if (ep) {
+        renderEpisodeDetail(ep);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      return;
+    }
+    showToast((err && err.message) || fallbackMsg || "Could not save media.", true);
+  }
+
+  function triggerClipPick(episodeId, sceneIndex) {
+    state.pendingMediaPick = { episodeId: episodeId, sceneIndex: sceneIndex };
+    const input = document.getElementById("clip-file-input");
+    if (input) {
+      input.value = "";
+      input.click();
+    }
+  }
+
+  async function handleClipFileSelected(file) {
+    const pick = state.pendingMediaPick;
+    const store = window.PebbleMediaStore;
+    if (!file || !pick || !store) return;
+
+    const ep = getEpisodeById(pick.episodeId);
+    if (!ep || !ep.scenes[pick.sceneIndex]) return;
+
+    try {
+      const meta = await store.inspectVideoFile(file);
+      const record = {
+        key: store.makeClipKey(ep.id, pick.sceneIndex),
+        episodeId: ep.id,
+        kind: "clip",
+        sceneIndex: pick.sceneIndex,
+        blob: file,
+        fileName: file.name || "clip.mp4",
+        mimeType: file.type || "video/mp4",
+        size: file.size || 0,
+        duration: meta.duration,
+        width: meta.width,
+        height: meta.height,
+        isVertical916: meta.isVertical916,
+        updatedAt: new Date().toISOString()
+      };
+
+      await store.saveMediaRecord(record);
+      state.quotaErrorMessage = "";
+
+      // Automatically tick "Clip done" when a clip is added
+      ep.scenes[pick.sceneIndex].clipDone = true;
+      saveEpisodes();
+
+      await rerenderActiveEpisodeKeepingScroll();
+      showToast("Scene " + (pick.sceneIndex + 1) + " clip saved!");
+    } catch (err) {
+      handleStorageError(err, "Could not add that video clip.");
+    }
+  }
+
+  async function removeSceneClip(episodeId, sceneIndex) {
+    const store = window.PebbleMediaStore;
+    const ep = getEpisodeById(episodeId);
+    if (!store || !ep || !ep.scenes[sceneIndex]) return;
+
+    try {
+      await store.deleteMediaByKey(store.makeClipKey(ep.id, sceneIndex));
+      ep.scenes[sceneIndex].clipDone = false;
+      saveEpisodes();
+      await rerenderActiveEpisodeKeepingScroll();
+      showToast("Scene " + (sceneIndex + 1) + " clip removed.");
+    } catch (err) {
+      showToast("Could not remove clip.", true);
+    }
+  }
+
+  function triggerVoicePick(episodeId, sceneIndex) {
+    state.pendingMediaPick = { episodeId: episodeId, sceneIndex: sceneIndex };
+    const input = document.getElementById("voice-file-input");
+    if (input) {
+      input.value = "";
+      input.click();
+    }
+  }
+
+  async function handleVoiceFileSelected(file) {
+    const pick = state.pendingMediaPick;
+    const store = window.PebbleMediaStore;
+    if (!file || !pick || !store) return;
+
+    const ep = getEpisodeById(pick.episodeId);
+    if (!ep || !ep.scenes[pick.sceneIndex]) return;
+
+    try {
+      const meta = await store.inspectAudioBlob(file);
+      const record = {
+        key: store.makeVoiceKey(ep.id, pick.sceneIndex),
+        episodeId: ep.id,
+        kind: "voice",
+        sceneIndex: pick.sceneIndex,
+        blob: file,
+        fileName: file.name || "voice.mp3",
+        mimeType: file.type || "audio/mpeg",
+        size: file.size || 0,
+        duration: meta.duration,
+        source: "file",
+        updatedAt: new Date().toISOString()
+      };
+
+      await store.saveMediaRecord(record);
+      state.quotaErrorMessage = "";
+      await rerenderActiveEpisodeKeepingScroll();
+      showToast("Scene " + (pick.sceneIndex + 1) + " voice saved!");
+    } catch (err) {
+      handleStorageError(err, "Could not add that voice file.");
+    }
+  }
+
+  async function removeSceneVoice(episodeId, sceneIndex) {
+    const store = window.PebbleMediaStore;
+    const ep = getEpisodeById(episodeId);
+    if (!store || !ep || !ep.scenes[sceneIndex]) return;
+
+    try {
+      await store.deleteMediaByKey(store.makeVoiceKey(ep.id, sceneIndex));
+      await rerenderActiveEpisodeKeepingScroll();
+      showToast("Scene " + (sceneIndex + 1) + " voice removed.");
+    } catch (_err) {
+      showToast("Could not remove voice.", true);
+    }
+  }
+
+  // ---------- Microphone Voice Recording ----------
+
+  function pickRecorderMimeType() {
+    if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+      return "";
+    }
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+      "audio/ogg;codecs=opus"
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      if (MediaRecorder.isTypeSupported(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    return "";
+  }
+
+  function formatTimerSeconds(sec) {
+    const whole = Math.max(0, Math.floor(sec));
+    const mins = Math.floor(whole / 60);
+    const rem = whole % 60;
+    return mins + ":" + (rem < 10 ? "0" + rem : String(rem));
+  }
+
+  async function startVoiceRecording(episodeId, sceneIndex) {
+    if (state.recording) {
+      cancelVoiceRecording(true);
+    }
+
+    if (
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== "function" ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      showToast("Microphone recording is not available in this browser.", true);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = pickRecorderMimeType();
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+
+      const recState = {
+        episodeId: episodeId,
+        sceneIndex: sceneIndex,
+        mediaRecorder: recorder,
+        stream: stream,
+        chunks: [],
+        startedAt: performance.now(),
+        timerId: null,
+        cancelled: false
+      };
+
+      recorder.ondataavailable = function (event) {
+        if (event.data && event.data.size > 0) {
+          recState.chunks.push(event.data);
+        }
+      };
+
+      recorder.onstop = async function () {
+        if (recState.timerId) {
+          window.clearInterval(recState.timerId);
+          recState.timerId = null;
+        }
+        recState.stream.getTracks().forEach(function (track) {
+          track.stop();
+        });
+
+        const wasCancelled = recState.cancelled;
+        const elapsedSec = Math.max(0.1, (performance.now() - recState.startedAt) / 1000);
+        if (state.recording === recState) {
+          state.recording = null;
+        }
+
+        if (wasCancelled) {
+          if (state.currentScreen === "episode") {
+            await rerenderActiveEpisodeKeepingScroll();
+          }
+          return;
+        }
+
+        const blobType = recorder.mimeType || mimeType || "audio/webm";
+        const audioBlob = new Blob(recState.chunks, { type: blobType });
+        const store = window.PebbleMediaStore;
+        if (!store) return;
+
+        try {
+          const meta = await store.inspectAudioBlob(audioBlob, elapsedSec);
+          const finalDuration = meta.duration > 0 ? meta.duration : elapsedSec;
+          const record = {
+            key: store.makeVoiceKey(recState.episodeId, recState.sceneIndex),
+            episodeId: recState.episodeId,
+            kind: "voice",
+            sceneIndex: recState.sceneIndex,
+            blob: audioBlob,
+            fileName: "Scene " + (recState.sceneIndex + 1) + " recording",
+            mimeType: blobType,
+            size: audioBlob.size || 0,
+            duration: finalDuration,
+            source: "mic",
+            updatedAt: new Date().toISOString()
+          };
+
+          await store.saveMediaRecord(record);
+          state.quotaErrorMessage = "";
+          await rerenderActiveEpisodeKeepingScroll();
+          showToast("Scene " + (recState.sceneIndex + 1) + " voice recorded!");
+        } catch (err) {
+          handleStorageError(err, "Could not save voice recording.");
+        }
+      };
+
+      state.recording = recState;
+      recorder.start();
+
+      const ep = getEpisodeById(episodeId);
+      if (ep) {
+        const scrollY = window.scrollY;
+        renderEpisodeDetail(ep);
+        window.scrollTo(0, scrollY);
+      }
+
+      recState.timerId = window.setInterval(function () {
+        const timerEl = document.getElementById("recorder-timer-" + sceneIndex);
+        if (timerEl) {
+          const sec = (performance.now() - recState.startedAt) / 1000;
+          timerEl.textContent = "Recording... " + formatTimerSeconds(sec);
+        }
+      }, 250);
+    } catch (err) {
+      const msg =
+        err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")
+          ? "Microphone permission was blocked. Allow mic access in Chrome to record."
+          : "Could not start microphone recording.";
+      showToast(msg, true);
+    }
+  }
+
+  function stopAndSaveVoiceRecording() {
+    if (!state.recording) return;
+    state.recording.cancelled = false;
+    if (state.recording.mediaRecorder.state !== "inactive") {
+      state.recording.mediaRecorder.stop();
+    }
+  }
+
+  function cancelVoiceRecording(silent) {
+    if (!state.recording) return;
+    state.recording.cancelled = true;
+    if (state.recording.timerId) {
+      window.clearInterval(state.recording.timerId);
+      state.recording.timerId = null;
+    }
+    if (state.recording.mediaRecorder.state !== "inactive") {
+      state.recording.mediaRecorder.stop();
+    } else {
+      state.recording.stream.getTracks().forEach(function (track) {
+        track.stop();
+      });
+      state.recording = null;
+    }
+    if (!silent) {
+      showToast("Recording cancelled.");
+    }
+  }
+
+  // ---------- Episode Music ----------
+
+  function triggerMusicPick(episodeId) {
+    state.pendingMediaPick = { episodeId: episodeId, sceneIndex: null };
+    const input = document.getElementById("music-file-input");
+    if (input) {
+      input.value = "";
+      input.click();
+    }
+  }
+
+  async function handleMusicFileSelected(file) {
+    const pick = state.pendingMediaPick;
+    const store = window.PebbleMediaStore;
+    if (!file || !pick || !store) return;
+
+    const ep = getEpisodeById(pick.episodeId);
+    if (!ep) return;
+
+    try {
+      const meta = await store.inspectAudioBlob(file);
+      const record = {
+        key: store.makeMusicKey(ep.id),
+        episodeId: ep.id,
+        kind: "music",
+        sceneIndex: null,
+        blob: file,
+        fileName: file.name || "music.mp3",
+        mimeType: file.type || "audio/mpeg",
+        size: file.size || 0,
+        duration: meta.duration,
+        updatedAt: new Date().toISOString()
+      };
+
+      await store.saveMediaRecord(record);
+      state.quotaErrorMessage = "";
+      await rerenderActiveEpisodeKeepingScroll();
+      showToast("Music file added!");
+    } catch (err) {
+      handleStorageError(err, "Could not add that music file.");
+    }
+  }
+
+  async function removeEpisodeMusic(episodeId) {
+    const store = window.PebbleMediaStore;
+    if (!store) return;
+    try {
+      await store.deleteMediaByKey(store.makeMusicKey(episodeId));
+      await rerenderActiveEpisodeKeepingScroll();
+      showToast("Music removed.");
+    } catch (_err) {
+      showToast("Could not remove music.", true);
+    }
+  }
+
+  // ---------- Episode Detail Screen (Part 2 + Part 3) ----------
 
   function updateEpisodeHeaderMeta(ep) {
     const titleEl = document.getElementById("episode-screen-title");
     const metaEl = document.getElementById("episode-screen-meta");
-    const doneCount = getClipsDoneCount(ep);
-    const totalScenes = Array.isArray(ep.scenes) ? ep.scenes.length : 0;
+    const progress = getEpisodeMediaProgress(ep, state.activeEpisodeMedia);
 
     if (titleEl) {
       titleEl.textContent = ep.title || "Episode";
     }
     if (metaEl) {
-      const parts = [];
-      if (ep.totalSeconds) parts.push(ep.totalSeconds + "s total");
-      parts.push(doneCount + "/" + totalScenes + " clips done");
-      metaEl.textContent = parts.join(" · ");
+      metaEl.textContent = progress.label;
     }
   }
 
   function renderEpisodeDetail(ep) {
     const container = document.getElementById("episode-detail-content");
     const builder = window.PebbleEpisodeBuilder;
+    const store = window.PebbleMediaStore;
     if (!container || !ep) return;
 
+    revokeAllObjectUrls();
     updateEpisodeHeaderMeta(ep);
     container.innerHTML = "";
 
+    const media = state.activeEpisodeMedia || { clips: {}, voices: {}, music: null, totalBytes: 0, count: 0 };
+    const progress = getEpisodeMediaProgress(ep, media);
     const stack = createEl("div", "episode-stack");
 
-    // 1. Overview card
-    const overview = createEl("section", "ep-summary-card");
+    // 0. Out-of-space warning banner (shown if storage quota exceeded)
+    if (state.quotaErrorMessage) {
+      const alertBox = createEl("section", "quota-alert");
+      alertBox.setAttribute("role", "alert");
+      alertBox.appendChild(createEl("h2", "quota-alert__title", "Phone storage is full"));
+      alertBox.appendChild(createEl("p", "quota-alert__text", state.quotaErrorMessage));
+      const dismissBtn = createEl("button", "soft-btn soft-btn--import", "Dismiss");
+      dismissBtn.type = "button";
+      dismissBtn.addEventListener("click", function () {
+        state.quotaErrorMessage = "";
+        renderEpisodeDetail(ep);
+      });
+      alertBox.appendChild(dismissBtn);
+      stack.appendChild(alertBox);
+    }
+
+    // 1. Top Progress & Ready Banner Card
+    const progressCard = createEl("section", "progress-bar-card");
+    progressCard.id = "episode-progress-card";
+    progressCard.appendChild(createEl("p", "progress-bar-card__text", progress.label));
+
+    if (progress.ready) {
+      const readyBanner = createEl("div", "ready-banner");
+      readyBanner.id = "ready-to-build-banner";
+      readyBanner.appendChild(createEl("p", "ready-banner__title", "Ready to build video"));
+      readyBanner.appendChild(
+        createEl(
+          "p",
+          "ready-banner__sub",
+          "Every scene has both a video clip and a voice. Video joining comes in Part 4."
+        )
+      );
+      progressCard.appendChild(readyBanner);
+    }
+
     const pills = createEl("div", "pill-row");
     if (ep.lesson) pills.appendChild(createEl("span", "meta-pill meta-pill--apricot", "Lesson: " + ep.lesson));
     if (ep.place) pills.appendChild(createEl("span", "meta-pill meta-pill--sky", "Place: " + ep.place));
-    if (ep.totalSeconds) pills.appendChild(createEl("span", "meta-pill meta-pill--butter", ep.totalSeconds + "s"));
-    const donePill = createEl(
-      "span",
-      "meta-pill meta-pill--mint",
-      getClipsDoneCount(ep) + "/" + ep.scenes.length + " clips done"
-    );
-    donePill.id = "episode-clips-done-pill";
-    pills.appendChild(donePill);
-    overview.appendChild(pills);
+    if (ep.totalSeconds) pills.appendChild(createEl("span", "meta-pill meta-pill--butter", "Planned: " + ep.totalSeconds + "s"));
+    if (media.music) {
+      pills.appendChild(createEl("span", "meta-pill meta-pill--ok", "Music added"));
+    }
+    progressCard.appendChild(pills);
 
     if (ep.summary) {
-      overview.appendChild(createEl("p", "bible-section__body", ep.summary));
+      progressCard.appendChild(createEl("p", "bible-section__body", ep.summary));
     }
 
     if (ep.grandpaOakLesson) {
       const oak = createEl("p", "oak-quote");
-      const oakLabel = createEl("strong", "", "Grandpa Oak's lesson");
-      oak.appendChild(oakLabel);
+      oak.appendChild(createEl("strong", "", "Grandpa Oak's lesson"));
       oak.appendChild(document.createTextNode(ep.grandpaOakLesson));
-      overview.appendChild(oak);
+      progressCard.appendChild(oak);
     }
-    stack.appendChild(overview);
+    stack.appendChild(progressCard);
 
-    // 2. Mimi & Toto Reference Picture Prompts
+    // 2. Storage Used & Delete Episode Media (Keep Story) Card
+    if (store) {
+      const storageCard = createEl("section", "storage-card");
+      storageCard.id = "episode-storage-card";
+      storageCard.appendChild(createEl("h2", "bible-section__heading", "Storage on this phone"));
+
+      const stats = createEl("div", "storage-stats");
+      const epStat = createEl("div", "storage-stat");
+      epStat.appendChild(createEl("span", "storage-stat__label", "This episode"));
+      epStat.appendChild(createEl("span", "storage-stat__value", store.formatBytes(media.totalBytes)));
+
+      const allStat = createEl("div", "storage-stat");
+      allStat.appendChild(createEl("span", "storage-stat__label", "All episodes"));
+      allStat.appendChild(
+        createEl("span", "storage-stat__value", store.formatBytes((state.mediaSummary && state.mediaSummary.totalBytes) || 0))
+      );
+
+      stats.appendChild(epStat);
+      stats.appendChild(allStat);
+      storageCard.appendChild(stats);
+
+      const est = state.storageEstimate;
+      if (est && typeof est.quota === "number" && typeof est.usage === "number") {
+        const freeBytes = Math.max(0, est.quota - est.usage);
+        storageCard.appendChild(
+          createEl(
+            "p",
+            "storage-note",
+            "Saved safely in IndexedDB (survives closing Chrome). Estimated free space: " +
+              store.formatBytes(freeBytes) +
+              "."
+          )
+        );
+      } else {
+        storageCard.appendChild(
+          createEl("p", "storage-note", "Clips, voices, and music are saved in IndexedDB so they stay after closing Chrome.")
+        );
+      }
+
+      const deleteMediaBtn = createEl(
+        "button",
+        "soft-btn soft-btn--berry",
+        "Delete episode media (keep story)"
+      );
+      deleteMediaBtn.type = "button";
+      deleteMediaBtn.id = "btn-delete-episode-media";
+      deleteMediaBtn.disabled = media.count === 0;
+      deleteMediaBtn.addEventListener("click", function () {
+        openDeleteEpisodeMediaModal(ep.id);
+      });
+      storageCard.appendChild(deleteMediaBtn);
+
+      stack.appendChild(storageCard);
+    }
+
+    // 3. Episode Music Card (Optional, User-Supplied Only)
+    const musicCard = createEl("section", "music-card");
+    musicCard.id = "episode-music-card";
+    musicCard.appendChild(createEl("h2", "bible-section__heading", "Background music"));
+    musicCard.appendChild(
+      createEl(
+        "p",
+        "lessons-note",
+        "Optional: add one soft, royalty-free music file that you supply. The app never chooses music itself."
+      )
+    );
+
+    if (!media.music) {
+      const addMusicBtn = createEl("button", "primary-action-btn primary-action-btn--apricot", "Add music");
+      addMusicBtn.type = "button";
+      addMusicBtn.id = "btn-add-music";
+      addMusicBtn.addEventListener("click", function () {
+        triggerMusicPick(ep.id);
+      });
+      musicCard.appendChild(addMusicBtn);
+    } else {
+      const musicPills = createEl("div", "pill-row");
+      musicPills.appendChild(
+        createEl("span", "meta-pill meta-pill--ok", media.music.fileName || "Music file")
+      );
+      if (store && media.music.duration > 0) {
+        musicPills.appendChild(
+          createEl("span", "meta-pill meta-pill--butter", store.formatSeconds(media.music.duration))
+        );
+      }
+      if (store && media.music.size > 0) {
+        musicPills.appendChild(
+          createEl("span", "meta-pill meta-pill--neutral", store.formatBytes(media.music.size))
+        );
+      }
+      musicCard.appendChild(musicPills);
+
+      if (media.music.blob) {
+        const audioEl = document.createElement("audio");
+        audioEl.controls = true;
+        audioEl.preload = "metadata";
+        audioEl.className = "audio-preview";
+        audioEl.src = createManagedObjectUrl(media.music.blob);
+        musicCard.appendChild(audioEl);
+      }
+
+      const musicBtns = createEl("div", "media-btn-row");
+      const replaceMusicBtn = createEl("button", "soft-btn soft-btn--sky", "Replace music");
+      replaceMusicBtn.type = "button";
+      replaceMusicBtn.id = "btn-replace-music";
+      replaceMusicBtn.addEventListener("click", function () {
+        triggerMusicPick(ep.id);
+      });
+
+      const removeMusicBtn = createEl("button", "soft-btn soft-btn--berry", "Remove music");
+      removeMusicBtn.type = "button";
+      removeMusicBtn.id = "btn-remove-music";
+      removeMusicBtn.addEventListener("click", function () {
+        removeEpisodeMusic(ep.id);
+      });
+
+      musicBtns.appendChild(replaceMusicBtn);
+      musicBtns.appendChild(removeMusicBtn);
+      musicCard.appendChild(musicBtns);
+    }
+    stack.appendChild(musicCard);
+
+    // 4. Scenes (Clip + Voice + Narration + Voice Prompt + Flow Prompt + Clip Done)
+    stack.appendChild(createEl("h2", "section-heading", "Scenes (" + ep.scenes.length + ")"));
+
+    ep.scenes.forEach(function (scene, idx) {
+      const sceneNum = scene.sceneNumber || idx + 1;
+      const clipRec = media.clips ? media.clips[idx] : null;
+      const voiceRec = media.voices ? media.voices[idx] : null;
+      const isRecordingThis =
+        state.recording &&
+        state.recording.episodeId === ep.id &&
+        state.recording.sceneIndex === idx;
+
+      const card = createEl("article", "scene-card" + (scene.clipDone ? " is-done" : ""));
+      card.id = "scene-card-" + sceneNum;
+
+      const header = createEl("div", "scene-card__header");
+      const titleGroup = createEl("div", "scene-title-group");
+      titleGroup.appendChild(createEl("h3", "scene-number", "Scene " + sceneNum));
+      titleGroup.appendChild(
+        createEl("span", "scene-length-pill", (scene.durationSeconds || 6) + "s")
+      );
+      header.appendChild(titleGroup);
+
+      // Clip done tick button (>= 56px)
+      const doneBtn = createEl("button", "clip-done-btn");
+      doneBtn.type = "button";
+      doneBtn.id = "btn-clip-done-" + sceneNum;
+      doneBtn.setAttribute("role", "checkbox");
+      doneBtn.setAttribute("aria-checked", scene.clipDone ? "true" : "false");
+
+      const checkBox = createEl("span", "clip-check-box");
+      checkBox.setAttribute("aria-hidden", "true");
+      checkBox.innerHTML = scene.clipDone
+        ? '<svg viewBox="0 0 24 24" fill="none"><path d="M5 13L9.5 17.5L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        : "";
+      doneBtn.appendChild(checkBox);
+      doneBtn.appendChild(createEl("span", "", "Clip done"));
+
+      doneBtn.addEventListener("click", function () {
+        scene.clipDone = !scene.clipDone;
+        saveEpisodes();
+        card.classList.toggle("is-done", scene.clipDone);
+        doneBtn.setAttribute("aria-checked", scene.clipDone ? "true" : "false");
+        checkBox.innerHTML = scene.clipDone
+          ? '<svg viewBox="0 0 24 24" fill="none"><path d="M5 13L9.5 17.5L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+          : "";
+        showToast(
+          scene.clipDone
+            ? "Scene " + sceneNum + " marked done!"
+            : "Scene " + sceneNum + " unmarked."
+        );
+      });
+
+      header.appendChild(doneBtn);
+      card.appendChild(header);
+
+      // Warning if voice is longer than the clip
+      if (
+        store &&
+        clipRec &&
+        voiceRec &&
+        clipRec.duration > 0 &&
+        voiceRec.duration > clipRec.duration + 0.05
+      ) {
+        const warn = createEl(
+          "div",
+          "media-warning",
+          "Voice is longer than the clip (voice is " +
+            store.formatSeconds(voiceRec.duration) +
+            ", clip is " +
+            store.formatSeconds(clipRec.duration) +
+            "). Try a shorter voice or a longer clip so nothing gets cut off."
+        );
+        warn.id = "scene-warning-" + sceneNum;
+        warn.setAttribute("role", "alert");
+        card.appendChild(warn);
+      }
+
+      // ---- Video Clip Subsection ----
+      const clipSec = createEl("div", "media-subsection media-subsection--clip");
+      clipSec.appendChild(createEl("h4", "media-subsection__title", "Video clip"));
+
+      if (!clipRec) {
+        const addClipBtn = createEl("button", "soft-btn soft-btn--sky", "Add clip");
+        addClipBtn.type = "button";
+        addClipBtn.id = "btn-add-clip-" + sceneNum;
+        addClipBtn.addEventListener("click", function () {
+          triggerClipPick(ep.id, idx);
+        });
+        clipSec.appendChild(addClipBtn);
+      } else {
+        if (clipRec.blob) {
+          const vidWrap = createEl("div", "video-preview-wrap");
+          const vidEl = document.createElement("video");
+          vidEl.controls = true;
+          vidEl.playsInline = true;
+          vidEl.preload = "metadata";
+          vidEl.className = "video-preview";
+          vidEl.src = createManagedObjectUrl(clipRec.blob);
+          vidWrap.appendChild(vidEl);
+          clipSec.appendChild(vidWrap);
+        }
+
+        const clipPills = createEl("div", "pill-row");
+        if (store) {
+          clipPills.appendChild(
+            createEl("span", "meta-pill meta-pill--butter", "Real length: " + store.formatSeconds(clipRec.duration))
+          );
+        }
+
+        const dims =
+          clipRec.width && clipRec.height ? " (" + clipRec.width + "×" + clipRec.height + ")" : "";
+        if (clipRec.isVertical916) {
+          clipPills.appendChild(
+            createEl("span", "meta-pill meta-pill--ok", "Vertical 9:16" + dims)
+          );
+        } else {
+          clipPills.appendChild(
+            createEl("span", "meta-pill meta-pill--warn", "Not vertical 9:16" + dims)
+          );
+        }
+        clipSec.appendChild(clipPills);
+
+        const clipBtns = createEl("div", "media-btn-row");
+        const replaceClipBtn = createEl("button", "soft-btn soft-btn--sky", "Replace clip");
+        replaceClipBtn.type = "button";
+        replaceClipBtn.id = "btn-replace-clip-" + sceneNum;
+        replaceClipBtn.addEventListener("click", function () {
+          triggerClipPick(ep.id, idx);
+        });
+
+        const removeClipBtn = createEl("button", "soft-btn soft-btn--berry", "Remove clip");
+        removeClipBtn.type = "button";
+        removeClipBtn.id = "btn-remove-clip-" + sceneNum;
+        removeClipBtn.addEventListener("click", function () {
+          removeSceneClip(ep.id, idx);
+        });
+
+        clipBtns.appendChild(replaceClipBtn);
+        clipBtns.appendChild(removeClipBtn);
+        clipSec.appendChild(clipBtns);
+      }
+      card.appendChild(clipSec);
+
+      // ---- Voice & Narration Subsection ----
+      const voiceSec = createEl("div", "media-subsection media-subsection--voice");
+      voiceSec.appendChild(createEl("h4", "media-subsection__title", "Narration & voice"));
+      voiceSec.appendChild(createEl("p", "prompt-block__text", scene.narration || ""));
+
+      const narrCopyRow = createEl("div", "media-btn-row");
+      const copyNarrBtn = createEl("button", "copy-btn copy-btn--mint", "Copy narration");
+      copyNarrBtn.type = "button";
+      copyNarrBtn.addEventListener("click", function () {
+        copyTextToClipboard(scene.narration || "", "Copied Scene " + sceneNum + " narration!");
+      });
+
+      const copyVoicePromptBtn = createEl("button", "copy-btn", "Copy voice prompt");
+      copyVoicePromptBtn.type = "button";
+      copyVoicePromptBtn.id = "btn-copy-voice-prompt-" + sceneNum;
+      copyVoicePromptBtn.addEventListener("click", function () {
+        const promptText = builder
+          ? builder.buildVoicePrompt(scene.narration || "")
+          : "Read aloud in a cheerful, friendly, child-like narrator voice, slow and clear:\n\n" +
+            (scene.narration || "");
+        copyTextToClipboard(promptText, "Copied Scene " + sceneNum + " voice prompt!");
+      });
+
+      narrCopyRow.appendChild(copyNarrBtn);
+      narrCopyRow.appendChild(copyVoicePromptBtn);
+      voiceSec.appendChild(narrCopyRow);
+
+      if (isRecordingThis) {
+        const recPanel = createEl("div", "recorder-panel");
+        const recStatus = createEl("div", "recorder-status");
+        recStatus.appendChild(createEl("span", "recorder-dot"));
+        const recTimer = createEl("span", "", "Recording... 0:00");
+        recTimer.id = "recorder-timer-" + idx;
+        recStatus.appendChild(recTimer);
+        recPanel.appendChild(recStatus);
+
+        const recBtns = createEl("div", "media-btn-row");
+        const stopRecBtn = createEl("button", "primary-action-btn primary-action-btn--mint", "Stop & save");
+        stopRecBtn.type = "button";
+        stopRecBtn.id = "btn-stop-record-" + sceneNum;
+        stopRecBtn.addEventListener("click", stopAndSaveVoiceRecording);
+
+        const cancelRecBtn = createEl("button", "soft-btn soft-btn--import", "Cancel");
+        cancelRecBtn.type = "button";
+        cancelRecBtn.addEventListener("click", function () {
+          cancelVoiceRecording(false);
+        });
+
+        recBtns.appendChild(stopRecBtn);
+        recBtns.appendChild(cancelRecBtn);
+        recPanel.appendChild(recBtns);
+        voiceSec.appendChild(recPanel);
+      } else if (!voiceRec) {
+        const voicePickRow = createEl("div", "media-btn-row");
+        const addVoiceBtn = createEl("button", "soft-btn soft-btn--export", "Add voice");
+        addVoiceBtn.type = "button";
+        addVoiceBtn.id = "btn-add-voice-" + sceneNum;
+        addVoiceBtn.addEventListener("click", function () {
+          triggerVoicePick(ep.id, idx);
+        });
+
+        const recordBtn = createEl("button", "soft-btn soft-btn--import", "Record voice");
+        recordBtn.type = "button";
+        recordBtn.id = "btn-record-voice-" + sceneNum;
+        recordBtn.addEventListener("click", function () {
+          startVoiceRecording(ep.id, idx);
+        });
+
+        voicePickRow.appendChild(addVoiceBtn);
+        voicePickRow.appendChild(recordBtn);
+        voiceSec.appendChild(voicePickRow);
+      } else {
+        const voicePills = createEl("div", "pill-row");
+        if (store) {
+          voicePills.appendChild(
+            createEl("span", "meta-pill meta-pill--ok", "Voice length: " + store.formatSeconds(voiceRec.duration))
+          );
+        }
+        voicePills.appendChild(
+          createEl(
+            "span",
+            "meta-pill meta-pill--neutral",
+            voiceRec.source === "mic" ? "Mic recording" : voiceRec.fileName || "Audio file"
+          )
+        );
+        voiceSec.appendChild(voicePills);
+
+        if (voiceRec.blob) {
+          const audioEl = document.createElement("audio");
+          audioEl.controls = true;
+          audioEl.preload = "metadata";
+          audioEl.className = "audio-preview";
+          audioEl.src = createManagedObjectUrl(voiceRec.blob);
+          voiceSec.appendChild(audioEl);
+        }
+
+        const voiceBtns = createEl("div", "media-btn-row media-btn-row--three");
+        const replaceVoiceBtn = createEl("button", "soft-btn soft-btn--export", "Replace file");
+        replaceVoiceBtn.type = "button";
+        replaceVoiceBtn.id = "btn-replace-voice-" + sceneNum;
+        replaceVoiceBtn.addEventListener("click", function () {
+          triggerVoicePick(ep.id, idx);
+        });
+
+        const rerecordBtn = createEl("button", "soft-btn soft-btn--import", "Re-record");
+        rerecordBtn.type = "button";
+        rerecordBtn.id = "btn-rerecord-voice-" + sceneNum;
+        rerecordBtn.addEventListener("click", function () {
+          startVoiceRecording(ep.id, idx);
+        });
+
+        const removeVoiceBtn = createEl("button", "soft-btn soft-btn--berry", "Remove voice");
+        removeVoiceBtn.type = "button";
+        removeVoiceBtn.id = "btn-remove-voice-" + sceneNum;
+        removeVoiceBtn.addEventListener("click", function () {
+          removeSceneVoice(ep.id, idx);
+        });
+
+        voiceBtns.appendChild(replaceVoiceBtn);
+        voiceBtns.appendChild(rerecordBtn);
+        voiceBtns.appendChild(removeVoiceBtn);
+        voiceSec.appendChild(voiceBtns);
+      }
+      card.appendChild(voiceSec);
+
+      // ---- Google Flow Prompt ----
+      const flowBlock = createEl("div", "prompt-block");
+      flowBlock.appendChild(createEl("span", "prompt-block__label", "Google Flow video prompt"));
+      flowBlock.appendChild(
+        createEl("p", "prompt-block__text prompt-block__text--flow", scene.flowPrompt || "")
+      );
+      const copyFlowBtn = createEl("button", "copy-btn copy-btn--sky", "Copy Flow prompt");
+      copyFlowBtn.type = "button";
+      copyFlowBtn.addEventListener("click", function () {
+        copyTextToClipboard(scene.flowPrompt || "", "Copied Scene " + sceneNum + " Flow prompt!");
+      });
+      flowBlock.appendChild(copyFlowBtn);
+      card.appendChild(flowBlock);
+
+      stack.appendChild(card);
+    });
+
+    // 5. Mimi & Toto Reference Picture Prompts (Part 2)
     if (builder && state.seriesBible) {
       const refPrompts = builder.buildReferenceImagePrompts(state.seriesBible);
       const refSec = createEl("section", "bible-section bible-section--main");
@@ -733,90 +1664,7 @@
       stack.appendChild(refSec);
     }
 
-    // 3. Scenes
-    stack.appendChild(createEl("h2", "section-heading", "Scenes (" + ep.scenes.length + ")"));
-
-    ep.scenes.forEach(function (scene, idx) {
-      const card = createEl("article", "scene-card" + (scene.clipDone ? " is-done" : ""));
-      card.id = "scene-card-" + (idx + 1);
-
-      const header = createEl("div", "scene-card__header");
-      const titleGroup = createEl("div", "scene-title-group");
-      titleGroup.appendChild(createEl("h3", "scene-number", "Scene " + (scene.sceneNumber || idx + 1)));
-      titleGroup.appendChild(
-        createEl("span", "scene-length-pill", (scene.durationSeconds || 6) + "s")
-      );
-      header.appendChild(titleGroup);
-
-      // Clip done tick button (>= 56px)
-      const doneBtn = createEl("button", "clip-done-btn");
-      doneBtn.type = "button";
-      doneBtn.id = "btn-clip-done-" + (idx + 1);
-      doneBtn.setAttribute("role", "checkbox");
-      doneBtn.setAttribute("aria-checked", scene.clipDone ? "true" : "false");
-
-      const checkBox = createEl("span", "clip-check-box");
-      checkBox.setAttribute("aria-hidden", "true");
-      checkBox.innerHTML = scene.clipDone
-        ? '<svg viewBox="0 0 24 24" fill="none"><path d="M5 13L9.5 17.5L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-        : "";
-      doneBtn.appendChild(checkBox);
-      doneBtn.appendChild(createEl("span", "", "Clip done"));
-
-      doneBtn.addEventListener("click", function () {
-        scene.clipDone = !scene.clipDone;
-        saveEpisodes();
-        renderEpisodes();
-        card.classList.toggle("is-done", scene.clipDone);
-        doneBtn.setAttribute("aria-checked", scene.clipDone ? "true" : "false");
-        checkBox.innerHTML = scene.clipDone
-          ? '<svg viewBox="0 0 24 24" fill="none"><path d="M5 13L9.5 17.5L19 7" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-          : "";
-        const pill = document.getElementById("episode-clips-done-pill");
-        if (pill) {
-          pill.textContent = getClipsDoneCount(ep) + "/" + ep.scenes.length + " clips done";
-        }
-        updateEpisodeHeaderMeta(ep);
-        showToast(
-          scene.clipDone
-            ? "Scene " + (idx + 1) + " marked done!"
-            : "Scene " + (idx + 1) + " unmarked."
-        );
-      });
-
-      header.appendChild(doneBtn);
-      card.appendChild(header);
-
-      // Narration block + copy button
-      const narrBlock = createEl("div", "prompt-block");
-      narrBlock.appendChild(createEl("span", "prompt-block__label", "Narration"));
-      narrBlock.appendChild(createEl("p", "prompt-block__text", scene.narration || ""));
-      const copyNarrBtn = createEl("button", "copy-btn copy-btn--mint", "Copy narration");
-      copyNarrBtn.type = "button";
-      copyNarrBtn.addEventListener("click", function () {
-        copyTextToClipboard(scene.narration || "", "Copied Scene " + (idx + 1) + " narration!");
-      });
-      narrBlock.appendChild(copyNarrBtn);
-      card.appendChild(narrBlock);
-
-      // Google Flow prompt block + copy button
-      const flowBlock = createEl("div", "prompt-block");
-      flowBlock.appendChild(createEl("span", "prompt-block__label", "Google Flow video prompt"));
-      flowBlock.appendChild(
-        createEl("p", "prompt-block__text prompt-block__text--flow", scene.flowPrompt || "")
-      );
-      const copyFlowBtn = createEl("button", "copy-btn copy-btn--sky", "Copy Flow prompt");
-      copyFlowBtn.type = "button";
-      copyFlowBtn.addEventListener("click", function () {
-        copyTextToClipboard(scene.flowPrompt || "", "Copied Scene " + (idx + 1) + " Flow prompt!");
-      });
-      flowBlock.appendChild(copyFlowBtn);
-      card.appendChild(flowBlock);
-
-      stack.appendChild(card);
-    });
-
-    // 4. Title, Description & Hashtags with copy buttons
+    // 6. Title, Description & Hashtags with copy buttons (Part 2)
     const metaCard = createEl("section", "meta-copy-card");
     metaCard.appendChild(createEl("h2", "bible-section__heading", "Title, description & hashtags"));
 
@@ -859,62 +1707,123 @@
 
     stack.appendChild(metaCard);
 
-    // 5. Delete episode button
+    // 7. Delete entire episode button
     const deleteBtn = createEl("button", "primary-action-btn primary-action-btn--berry", "Delete this episode");
     deleteBtn.type = "button";
     deleteBtn.id = "btn-delete-active-episode";
     deleteBtn.addEventListener("click", function () {
-      openDeleteModal(ep.id);
+      openDeleteEpisodeModal(ep.id);
     });
     stack.appendChild(deleteBtn);
 
     container.appendChild(stack);
   }
 
-  // ---------- Delete Confirmation Modal ----------
+  // ---------- Confirmation Modal (Delete Episode OR Delete Episode Media) ----------
 
-  function openDeleteModal(episodeId) {
-    const ep = getEpisodeById(episodeId);
-    const modal = document.getElementById("delete-modal");
-    const textEl = document.getElementById("delete-modal-text");
-    if (!ep || !modal) return;
+  function openConfirmModal(options) {
+    const modal = document.getElementById("confirm-modal");
+    const titleEl = document.getElementById("confirm-modal-title");
+    const textEl = document.getElementById("confirm-modal-text");
+    const acceptBtn = document.getElementById("btn-accept-confirm");
+    if (!modal) return;
 
-    state.pendingDeleteEpisodeId = episodeId;
-    if (textEl) {
-      textEl.textContent =
-        'Remove "' + (ep.title || "this episode") + '" from My episodes? You can always keep a backup with Export JSON first.';
-    }
+    state.pendingConfirm = options;
+    if (titleEl) titleEl.textContent = options.title || "Are you sure?";
+    if (textEl) textEl.textContent = options.text || "";
+    if (acceptBtn) acceptBtn.textContent = options.confirmLabel || "Yes, delete";
     modal.hidden = false;
   }
 
-  function closeDeleteModal() {
-    const modal = document.getElementById("delete-modal");
+  function closeConfirmModal() {
+    const modal = document.getElementById("confirm-modal");
     if (modal) modal.hidden = true;
-    state.pendingDeleteEpisodeId = null;
+    state.pendingConfirm = null;
   }
 
-  function confirmDeleteEpisode() {
-    const targetId = state.pendingDeleteEpisodeId;
-    if (!targetId) {
-      closeDeleteModal();
+  function openDeleteEpisodeModal(episodeId) {
+    const ep = getEpisodeById(episodeId);
+    if (!ep) return;
+    openConfirmModal({
+      type: "delete-episode",
+      episodeId: episodeId,
+      title: "Delete this episode?",
+      text:
+        'Remove "' +
+        (ep.title || "this episode") +
+        '" and all its saved clips, voices, and music from this browser?',
+      confirmLabel: "Yes, delete"
+    });
+  }
+
+  function openDeleteEpisodeMediaModal(episodeId) {
+    const ep = getEpisodeById(episodeId);
+    if (!ep) return;
+    openConfirmModal({
+      type: "delete-media",
+      episodeId: episodeId,
+      title: "Delete episode media?",
+      text:
+        'This deletes all video clips, voices, and music for "' +
+        (ep.title || "this episode") +
+        '" to free up space, while keeping your story, scenes, and prompts.',
+      confirmLabel: "Yes, delete media"
+    });
+  }
+
+  async function handleConfirmAccept() {
+    const action = state.pendingConfirm;
+    closeConfirmModal();
+    if (!action) return;
+
+    const store = window.PebbleMediaStore;
+
+    if (action.type === "delete-episode") {
+      if (store) {
+        try {
+          await store.deleteEpisodeMedia(action.episodeId);
+        } catch (_err) {
+          // Continue removing story even if media store fails
+        }
+      }
+      state.episodes = state.episodes.filter(function (ep) {
+        return ep.id !== action.episodeId;
+      });
+      saveEpisodes();
+      await refreshMediaSummary();
+      renderEpisodes();
+      showToast("Episode deleted.");
+
+      if (state.currentScreen === "episode" && state.activeEpisodeId === action.episodeId) {
+        state.activeEpisodeId = null;
+        showScreen("episodes", true);
+      }
       return;
     }
 
-    state.episodes = state.episodes.filter(function (ep) {
-      return ep.id !== targetId;
-    });
-    saveEpisodes();
-    renderEpisodes();
-    closeDeleteModal();
-    showToast("Episode deleted.");
-
-    if (state.currentScreen === "episode" && state.activeEpisodeId === targetId) {
-      state.activeEpisodeId = null;
-      showScreen("episodes", true);
+    if (action.type === "delete-media") {
+      const ep = getEpisodeById(action.episodeId);
+      if (store) {
+        try {
+          await store.deleteEpisodeMedia(action.episodeId);
+        } catch (_err) {
+          showToast("Could not delete episode media.", true);
+          return;
+        }
+      }
+      if (ep && Array.isArray(ep.scenes)) {
+        ep.scenes.forEach(function (scene) {
+          scene.clipDone = false;
+        });
+        saveEpisodes();
+      }
+      state.quotaErrorMessage = "";
+      await rerenderActiveEpisodeKeepingScroll();
+      showToast("Episode media deleted. Story kept!");
     }
   }
 
-  // ---------- Backup Export & Import (Part 1 + Part 2 episodes) ----------
+  // ---------- Backup Export & Import (Part 1 + Part 2 stories/bible) ----------
 
   function exportBackupJson() {
     const payload = {
@@ -948,7 +1857,7 @@
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = function () {
+    reader.onload = async function () {
       try {
         const parsed = JSON.parse(String(reader.result || ""));
         let updatedBible = false;
@@ -985,12 +1894,14 @@
         }
 
         renderSeriesBible();
+        await refreshMediaSummary();
         renderEpisodes();
         if (state.currentScreen === "new-episode") {
           prepareNewEpisodeScreen();
         } else if (state.currentScreen === "episode") {
           const ep = getEpisodeById(state.activeEpisodeId);
           if (ep) {
+            await refreshActiveEpisodeMedia(ep.id);
             renderEpisodeDetail(ep);
           } else {
             showScreen("episodes", true);
@@ -1076,21 +1987,21 @@
       });
     }
 
-    const cancelDeleteBtn = document.getElementById("btn-cancel-delete");
-    if (cancelDeleteBtn) {
-      cancelDeleteBtn.addEventListener("click", closeDeleteModal);
+    const cancelConfirmBtn = document.getElementById("btn-cancel-confirm");
+    if (cancelConfirmBtn) {
+      cancelConfirmBtn.addEventListener("click", closeConfirmModal);
     }
 
-    const confirmDeleteBtn = document.getElementById("btn-confirm-delete");
-    if (confirmDeleteBtn) {
-      confirmDeleteBtn.addEventListener("click", confirmDeleteEpisode);
+    const acceptConfirmBtn = document.getElementById("btn-accept-confirm");
+    if (acceptConfirmBtn) {
+      acceptConfirmBtn.addEventListener("click", handleConfirmAccept);
     }
 
-    const deleteModal = document.getElementById("delete-modal");
-    if (deleteModal) {
-      deleteModal.addEventListener("click", function (event) {
-        if (event.target === deleteModal) {
-          closeDeleteModal();
+    const confirmModal = document.getElementById("confirm-modal");
+    if (confirmModal) {
+      confirmModal.addEventListener("click", function (event) {
+        if (event.target === confirmModal) {
+          closeConfirmModal();
         }
       });
     }
@@ -1101,6 +2012,36 @@
         const files = event.target.files;
         if (files && files[0]) {
           handleImportFile(files[0]);
+        }
+      });
+    }
+
+    const clipInput = document.getElementById("clip-file-input");
+    if (clipInput) {
+      clipInput.addEventListener("change", function (event) {
+        const files = event.target.files;
+        if (files && files[0]) {
+          handleClipFileSelected(files[0]);
+        }
+      });
+    }
+
+    const voiceInput = document.getElementById("voice-file-input");
+    if (voiceInput) {
+      voiceInput.addEventListener("change", function (event) {
+        const files = event.target.files;
+        if (files && files[0]) {
+          handleVoiceFileSelected(files[0]);
+        }
+      });
+    }
+
+    const musicInput = document.getElementById("music-file-input");
+    if (musicInput) {
+      musicInput.addEventListener("change", function (event) {
+        const files = event.target.files;
+        if (files && files[0]) {
+          handleMusicFileSelected(files[0]);
         }
       });
     }

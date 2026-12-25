@@ -94,7 +94,7 @@
       <section class="backup-card" aria-label="Backup and restore">
         <div class="backup-card__header">
           <h2 class="backup-card__title">Backup your studio</h2>
-          <p class="backup-card__hint">Saves your series bible &amp; episode list as a JSON file.</p>
+          <p class="backup-card__hint">Saves your series bible &amp; episode stories as a JSON file.</p>
         </div>
         <div class="backup-actions">
           <button type="button" class="soft-btn soft-btn--export" id="btn-export-home" data-action="export">
@@ -150,19 +150,19 @@
         </button>
         <div class="sub-header__titles">
           <h1 class="sub-title">My episodes</h1>
-          <p class="sub-subtitle">Saved on this browser</p>
+          <p class="sub-subtitle" id="episodes-storage-subtitle">Saved on this browser</p>
         </div>
       </header>
 
       <div class="sub-content">
         <div id="episodes-list-container">
-          <!-- Populated from localStorage -->
+          <!-- Populated from localStorage + IndexedDB summary -->
         </div>
 
         <section class="backup-card backup-card--sub" aria-label="Episode backup controls">
           <div class="backup-card__header">
             <h2 class="backup-card__title">Backup &amp; restore</h2>
-            <p class="backup-card__hint">Export or restore your series bible and episodes.</p>
+            <p class="backup-card__hint">Export or restore your series bible and episode stories.</p>
           </div>
           <div class="backup-actions">
             <button type="button" class="soft-btn soft-btn--export" id="btn-export-episodes" data-action="export">
@@ -281,7 +281,7 @@
       </footer>
     </section>
 
-    <!-- ==================== EPISODE DETAIL SCREEN (PART 2: STEP 3) ==================== -->
+    <!-- ==================== EPISODE DETAIL SCREEN (PART 2 + PART 3 MEDIA) ==================== -->
     <section class="screen screen--sub" id="screen-episode" aria-label="Episode details" hidden>
       <header class="sub-header">
         <button type="button" class="back-btn" id="btn-back-episode" data-nav="episodes" aria-label="Back to My episodes">
@@ -292,12 +292,12 @@
         </button>
         <div class="sub-header__titles">
           <h1 class="sub-title" id="episode-screen-title">Episode</h1>
-          <p class="sub-subtitle" id="episode-screen-meta">Saved episode</p>
+          <p class="sub-subtitle" id="episode-screen-meta">Clips 0/0, voices 0/0</p>
         </div>
       </header>
 
       <div class="sub-content" id="episode-detail-content">
-        <!-- Populated dynamically with Reference Prompts, Scenes, and Metadata -->
+        <!-- Populated dynamically with Progress, Storage, Music, Scenes (Clips + Voice + Prompts), Reference Prompts, and Metadata -->
       </div>
 
       <footer class="thumb-footer thumb-footer--split">
@@ -307,27 +307,29 @@
     </section>
   </div>
 
-  <!-- In-app delete confirmation modal -->
-  <div class="modal-backdrop" id="delete-modal" hidden role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+  <!-- In-app confirmation modal (Delete episode OR Delete episode media) -->
+  <div class="modal-backdrop" id="confirm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
     <div class="modal-sheet">
-      <h2 class="modal-sheet__title" id="delete-modal-title">Delete this episode?</h2>
-      <p class="modal-sheet__text" id="delete-modal-text">
-        This removes the episode from this browser's saved list.
-      </p>
+      <h2 class="modal-sheet__title" id="confirm-modal-title">Are you sure?</h2>
+      <p class="modal-sheet__text" id="confirm-modal-text"></p>
       <div class="modal-sheet__actions">
-        <button type="button" class="soft-btn soft-btn--import" id="btn-cancel-delete">Cancel</button>
-        <button type="button" class="primary-action-btn primary-action-btn--berry" id="btn-confirm-delete">Yes, delete</button>
+        <button type="button" class="soft-btn soft-btn--import" id="btn-cancel-confirm">Cancel</button>
+        <button type="button" class="primary-action-btn primary-action-btn--berry" id="btn-accept-confirm">Yes, delete</button>
       </div>
     </div>
   </div>
 
-  <!-- Hidden file input for JSON import -->
+  <!-- Hidden file pickers for JSON import & Part 3 media uploads -->
   <input type="file" id="import-file-input" accept=".json,application/json" hidden>
+  <input type="file" id="clip-file-input" accept="video/*" hidden>
+  <input type="file" id="voice-file-input" accept="audio/*" hidden>
+  <input type="file" id="music-file-input" accept="audio/*" hidden>
 
   <!-- Friendly toast notification -->
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="./episode-builder.js" defer></script>
+  <script src="./media-store.js" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>

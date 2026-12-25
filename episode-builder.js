@@ -238,6 +238,16 @@
     });
   }
 
+  // ---------- Part 3: Google AI Studio Voice Prompt ----------
+
+  const VOICE_STYLE_PREFIX =
+    "Read aloud in a cheerful, friendly, child-like narrator voice, slow and clear:";
+
+  function buildVoicePrompt(narration) {
+    const line = String(narration || "").trim();
+    return VOICE_STYLE_PREFIX + "\n\n" + line;
+  }
+
   // ---------- Step 2: Extract & Validate Gemini Answer ----------
 
   function extractBalancedJsonObjects(text) {
@@ -584,6 +594,7 @@
     pickNextLessonAndPlace: pickNextLessonAndPlace,
     buildStoryPrompt: buildStoryPrompt,
     buildReferenceImagePrompts: buildReferenceImagePrompts,
+    buildVoicePrompt: buildVoicePrompt,
     extractJsonFromText: extractJsonFromText,
     validateEpisodeAnswer: validateEpisodeAnswer,
     buildFixRequest: buildFixRequest
