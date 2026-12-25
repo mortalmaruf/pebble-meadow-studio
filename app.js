@@ -87,7 +87,12 @@
     recording: null,
     isRequestingMic: false,
     isSavingEpisode: false,
-    isHandlingConfirm: false
+    isHandlingConfirm: false,
+    includeClipSound: true,
+    videoBuild: null,
+    buildError: null,
+    builtVideo: null,
+    wakeLock: null
   };
 
   let toastTimer = null;
@@ -95,6 +100,46 @@
   let navSeq = 0;
   let episodeRenderSeq = 0;
   let recordingRequestSeq = 0;
+
+  function clearBuiltVideo() {
+    if (state.builtVideo && state.builtVideo.url) {
+      try {
+        URL.revokeObjectURL(state.builtVideo.url);
+      } catch (_err) {
+        // Ignore
+      }
+    }
+    state.builtVideo = null;
+  }
+
+  async function acquireScreenWakeLock() {
+    try {
+      if (navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
+        if (state.wakeLock) return;
+        const lock = await navigator.wakeLock.request("screen");
+        state.wakeLock = lock;
+        lock.addEventListener("release", function () {
+          if (state.wakeLock === lock) {
+            state.wakeLock = null;
+          }
+        });
+      }
+    } catch (_err) {
+      // Wake Lock may be unavailable or denied; continue building cleanly
+    }
+  }
+
+  async function releaseScreenWakeLock() {
+    const lock = state.wakeLock;
+    state.wakeLock = null;
+    if (lock && typeof lock.release === "function") {
+      try {
+        await lock.release();
+      } catch (_err) {
+        // Ignore
+      }
+    }
+  }
 
   function isSafeRelativeAssetUrl(url) {
     if (typeof url !== "string") return false;
@@ -393,18 +438,30 @@
     // Always close any open confirmation modal when navigating (e.g. phone Back button)
     closeConfirmModal();
 
-    // Stop any active or pending mic recording when leaving the Episode screen
+    // Stop any active or pending mic recording or video build when leaving the Episode screen
     if (targetName !== "episode") {
       recordingRequestSeq++;
       state.isRequestingMic = false;
       if (state.recording) {
         cancelVoiceRecording(true);
       }
+      if (state.videoBuild) {
+        cancelVideoBuild(true);
+      }
+      clearBuiltVideo();
+      state.buildError = null;
       revokeAllObjectUrls();
-    } else if (episodeId && state.recording && state.recording.episodeId !== episodeId) {
+    } else if (episodeId && state.activeEpisodeId && state.activeEpisodeId !== episodeId) {
       recordingRequestSeq++;
       state.isRequestingMic = false;
-      cancelVoiceRecording(true);
+      if (state.recording) {
+        cancelVoiceRecording(true);
+      }
+      if (state.videoBuild) {
+        cancelVideoBuild(true);
+      }
+      clearBuiltVideo();
+      state.buildError = null;
     }
 
     state.currentScreen = targetName;
@@ -846,6 +903,12 @@
   async function rerenderActiveEpisodeKeepingScroll(expectedEpisodeId) {
     const myRenderToken = ++episodeRenderSeq;
     const targetId = expectedEpisodeId || state.activeEpisodeId;
+    if (state.builtVideo && state.builtVideo.episodeId === targetId) {
+      clearBuiltVideo();
+    }
+    if (state.buildError && state.buildError.episodeId === targetId) {
+      state.buildError = null;
+    }
     if (state.currentScreen !== "episode" || !targetId || state.activeEpisodeId !== targetId) {
       await refreshMediaSummary();
       renderEpisodes();
@@ -1310,7 +1373,148 @@
     }
   }
 
-  // ---------- Episode Detail Screen (Part 2 + Part 3) ----------
+  // ---------- Part 4: Build Video (WebCodecs MP4 + Wake Lock) ----------
+
+  function cancelVideoBuild(silent) {
+    if (!state.videoBuild) return;
+    const active = state.videoBuild;
+    state.videoBuild = null;
+    try {
+      active.abortController.abort();
+    } catch (_err) {
+      // Ignore
+    }
+    releaseScreenWakeLock();
+    if (!silent) {
+      showToast("Video build cancelled.");
+      if (state.currentScreen === "episode" && state.activeEpisodeId === active.episodeId) {
+        const ep = getEpisodeById(active.episodeId);
+        if (ep) renderEpisodeDetail(ep);
+      }
+    }
+  }
+
+  function downloadBuiltVideo(ep) {
+    const built = state.builtVideo;
+    const vb = window.PebbleVideoBuilder;
+    if (!built || !built.blob || built.episodeId !== ep.id) return;
+
+    const filename = vb ? vb.makeSafeDownloadFilename(ep.title) : "pebble-meadow-episode.mp4";
+    const link = document.createElement("a");
+    link.href = built.url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showToast("Downloading " + filename + "!");
+  }
+
+  async function startBuildVideo(ep) {
+    const vb = window.PebbleVideoBuilder;
+    const store = window.PebbleMediaStore;
+    if (!ep || !vb || !store) return;
+    if (state.videoBuild) return;
+
+    // Stop any active mic recording before building
+    if (state.recording) {
+      cancelVoiceRecording(true);
+    }
+
+    state.buildError = null;
+    clearBuiltVideo();
+
+    const controller = new AbortController();
+    const buildSession = {
+      episodeId: ep.id,
+      abortController: controller,
+      percent: 0,
+      status: "Checking device support..."
+    };
+    state.videoBuild = buildSession;
+
+    // Release preview video Object URLs to free mobile RAM while rendering
+    renderEpisodeDetail(ep);
+    await acquireScreenWakeLock();
+
+    try {
+      const result = await vb.buildEpisodeMp4({
+        episode: ep,
+        mediaMap: state.activeEpisodeMedia,
+        store: store,
+        includeClipSound: state.includeClipSound,
+        signal: controller.signal,
+        onProgress: function (pct, statusText) {
+          if (state.videoBuild !== buildSession) return;
+          buildSession.percent = Math.max(0, Math.min(100, Math.round(pct || 0)));
+          buildSession.status = statusText || "Building video...";
+
+          const fillEl = document.getElementById("build-progress-fill");
+          const pctEl = document.getElementById("build-progress-pct");
+          const statusEl = document.getElementById("build-progress-status");
+          if (fillEl) fillEl.style.width = buildSession.percent + "%";
+          if (pctEl) pctEl.textContent = buildSession.percent + "%";
+          if (statusEl) statusEl.textContent = buildSession.status;
+        }
+      });
+
+      if (state.videoBuild !== buildSession) return;
+      state.videoBuild = null;
+
+      const builtUrl = URL.createObjectURL(result.blob);
+      state.builtVideo = {
+        episodeId: ep.id,
+        blob: result.blob,
+        url: builtUrl,
+        size: result.size,
+        duration: result.duration,
+        width: result.width,
+        height: result.height,
+        fps: result.fps
+      };
+
+      if (state.currentScreen === "episode" && state.activeEpisodeId === ep.id) {
+        renderEpisodeDetail(ep);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      showToast("MP4 video ready (" + store.formatBytes(result.size) + ")!");
+    } catch (err) {
+      if (state.videoBuild === buildSession) {
+        state.videoBuild = null;
+      }
+
+      if (err && err.isCancelled) {
+        if (state.currentScreen === "episode" && state.activeEpisodeId === ep.id) {
+          renderEpisodeDetail(ep);
+        }
+        return;
+      }
+
+      let errorTitle = "Could not build video";
+      if (err && err.overLimit) {
+        errorTitle = "Video is over 60 seconds";
+      } else if (err && err.isUnsupportedCodec) {
+        errorTitle = "Phone browser cannot encode MP4 here";
+      }
+
+      state.buildError = {
+        episodeId: ep.id,
+        title: errorTitle,
+        message: (err && err.message) || "Something went wrong while building the video.",
+        suggestions: (err && Array.isArray(err.suggestions) && err.suggestions) || [],
+        fallback: (err && err.fallback) || ""
+      };
+
+      if (state.currentScreen === "episode" && state.activeEpisodeId === ep.id) {
+        renderEpisodeDetail(ep);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+      showToast(errorTitle, true);
+    } finally {
+      await releaseScreenWakeLock();
+    }
+  }
+
+  // ---------- Episode Detail Screen (Part 2 + Part 3 + Part 4) ----------
 
   function updateEpisodeHeaderMeta(ep) {
     const titleEl = document.getElementById("episode-screen-title");
@@ -1329,6 +1533,7 @@
     const container = document.getElementById("episode-detail-content");
     const builder = window.PebbleEpisodeBuilder;
     const store = window.PebbleMediaStore;
+    const vb = window.PebbleVideoBuilder;
     if (!container || !ep) return;
 
     revokeAllObjectUrls();
@@ -1337,6 +1542,12 @@
 
     const media = state.activeEpisodeMedia || { clips: {}, voices: {}, music: null, totalBytes: 0, count: 0 };
     const progress = getEpisodeMediaProgress(ep, media);
+    const isBuildingThis = Boolean(state.videoBuild && state.videoBuild.episodeId === ep.id);
+    const activeBuildError =
+      state.buildError && state.buildError.episodeId === ep.id ? state.buildError : null;
+    const activeBuiltVideo =
+      state.builtVideo && state.builtVideo.episodeId === ep.id ? state.builtVideo : null;
+
     const stack = createEl("div", "episode-stack");
 
     // 0. Out-of-space warning banner (shown if storage quota exceeded)
@@ -1355,7 +1566,7 @@
       stack.appendChild(alertBox);
     }
 
-    // 1. Top Progress & Ready Banner Card
+    // 1. Top Progress, Ready Banner & Build Video Panel
     const progressCard = createEl("section", "progress-bar-card");
     progressCard.id = "episode-progress-card";
     progressCard.appendChild(createEl("p", "progress-bar-card__text", progress.label));
@@ -1368,10 +1579,155 @@
         createEl(
           "p",
           "ready-banner__sub",
-          "Every scene has both a video clip and a voice. Video joining comes in Part 4."
+          "Every scene has a clip and a voice. Builds a 1080×1920 30 fps MP4 with captions and end card."
         )
       );
       progressCard.appendChild(readyBanner);
+
+      // Build controls (Clip sound switch + Build video button OR live progress bar + Cancel)
+      if (isBuildingThis) {
+        const progBox = createEl("div", "build-progress-box");
+        progBox.id = "build-progress-box";
+
+        const topRow = createEl("div", "build-progress-top");
+        const statusEl = createEl("span", "", state.videoBuild.status || "Building video...");
+        statusEl.id = "build-progress-status";
+        const pctEl = createEl("span", "", (state.videoBuild.percent || 0) + "%");
+        pctEl.id = "build-progress-pct";
+        topRow.appendChild(statusEl);
+        topRow.appendChild(pctEl);
+        progBox.appendChild(topRow);
+
+        const track = createEl("div", "build-progress-track");
+        const fill = createEl("div", "build-progress-fill");
+        fill.id = "build-progress-fill";
+        fill.style.width = (state.videoBuild.percent || 0) + "%";
+        track.appendChild(fill);
+        progBox.appendChild(track);
+
+        progBox.appendChild(
+          createEl(
+            "p",
+            "build-progress-note",
+            "Processing one scene at a time and keeping your screen awake..."
+          )
+        );
+
+        const cancelBuildBtn = createEl("button", "primary-action-btn primary-action-btn--berry", "Cancel");
+        cancelBuildBtn.type = "button";
+        cancelBuildBtn.id = "btn-cancel-build";
+        cancelBuildBtn.addEventListener("click", function () {
+          cancelVideoBuild(false);
+        });
+        progBox.appendChild(cancelBuildBtn);
+        progressCard.appendChild(progBox);
+      } else {
+        const buildPanel = createEl("div", "build-panel");
+        buildPanel.id = "build-video-panel";
+
+        // Clip sound off switch (very low when ON, muted when OFF)
+        const clipSoundSwitch = createEl("button", "switch-btn");
+        clipSoundSwitch.type = "button";
+        clipSoundSwitch.id = "btn-toggle-clip-sound";
+        clipSoundSwitch.setAttribute("role", "switch");
+        clipSoundSwitch.setAttribute("aria-checked", state.includeClipSound ? "true" : "false");
+        clipSoundSwitch.appendChild(
+          createEl(
+            "span",
+            "",
+            state.includeClipSound ? "Clip sound (very low)" : "Clip sound (off)"
+          )
+        );
+        clipSoundSwitch.appendChild(
+          createEl("span", "switch-pill", state.includeClipSound ? "ON" : "OFF")
+        );
+        clipSoundSwitch.addEventListener("click", function () {
+          state.includeClipSound = !state.includeClipSound;
+          renderEpisodeDetail(ep);
+        });
+        buildPanel.appendChild(clipSoundSwitch);
+
+        // Big Build video button
+        const buildBtn = createEl("button", "primary-action-btn primary-action-btn--apricot");
+        buildBtn.type = "button";
+        buildBtn.id = "btn-build-video";
+        buildBtn.textContent = activeBuiltVideo ? "Rebuild video" : "Build video";
+        buildBtn.addEventListener("click", function () {
+          startBuildVideo(ep);
+        });
+        buildPanel.appendChild(buildBtn);
+
+        progressCard.appendChild(buildPanel);
+      }
+    }
+
+    // Build Error Box (Over 60 seconds / Unsupported H.264 or AAC / Silent audio)
+    if (activeBuildError) {
+      const errBox = createEl("div", "build-error-box");
+      errBox.id = "build-error-box";
+      errBox.setAttribute("role", "alert");
+      errBox.appendChild(createEl("h3", "build-error-box__title", activeBuildError.title));
+      errBox.appendChild(createEl("p", "build-error-box__text", activeBuildError.message));
+
+      if (activeBuildError.suggestions && activeBuildError.suggestions.length > 0) {
+        const ul = createEl("ul", "build-error-box__list");
+        activeBuildError.suggestions.forEach(function (line) {
+          ul.appendChild(createEl("li", "", line));
+        });
+        errBox.appendChild(ul);
+      }
+
+      if (activeBuildError.fallback) {
+        errBox.appendChild(createEl("p", "build-error-box__fallback", activeBuildError.fallback));
+      }
+
+      progressCard.appendChild(errBox);
+    }
+
+    // Finished MP4 Video Preview + Download MP4 + File Size
+    if (activeBuiltVideo && !isBuildingThis) {
+      const builtCard = createEl("div", "built-video-card");
+      builtCard.id = "built-video-card";
+      builtCard.appendChild(createEl("h3", "built-video-card__title", "Final MP4 ready!"));
+
+      const vidWrap = createEl("div", "video-preview-wrap");
+      const previewVid = document.createElement("video");
+      previewVid.id = "built-video-preview";
+      previewVid.controls = true;
+      previewVid.playsInline = true;
+      previewVid.preload = "metadata";
+      previewVid.className = "video-preview";
+      previewVid.src = activeBuiltVideo.url;
+      vidWrap.appendChild(previewVid);
+      builtCard.appendChild(vidWrap);
+
+      const builtPills = createEl("div", "pill-row");
+      if (store) {
+        builtPills.appendChild(
+          createEl("span", "meta-pill meta-pill--butter", "Length: " + store.formatSeconds(activeBuiltVideo.duration))
+        );
+        builtPills.appendChild(
+          createEl("span", "meta-pill meta-pill--ok", "Size: " + store.formatBytes(activeBuiltVideo.size))
+        );
+      }
+      builtPills.appendChild(
+        createEl(
+          "span",
+          "meta-pill meta-pill--sky",
+          activeBuiltVideo.width + "×" + activeBuiltVideo.height + " · " + activeBuiltVideo.fps + " fps"
+        )
+      );
+      builtCard.appendChild(builtPills);
+
+      const dlBtn = createEl("button", "primary-action-btn primary-action-btn--mint", "Download MP4");
+      dlBtn.type = "button";
+      dlBtn.id = "btn-download-mp4";
+      dlBtn.addEventListener("click", function () {
+        downloadBuiltVideo(ep);
+      });
+      builtCard.appendChild(dlBtn);
+
+      progressCard.appendChild(builtCard);
     }
 
     const pills = createEl("div", "pill-row");
@@ -2068,6 +2424,15 @@
           recordingRequestSeq++;
           cancelVoiceRecording(true);
         }
+        if (state.videoBuild && state.videoBuild.episodeId === action.episodeId) {
+          cancelVideoBuild(true);
+        }
+        if (state.builtVideo && state.builtVideo.episodeId === action.episodeId) {
+          clearBuiltVideo();
+        }
+        if (state.buildError && state.buildError.episodeId === action.episodeId) {
+          state.buildError = null;
+        }
         state.episodes = state.episodes.filter(function (ep) {
           return ep.id !== action.episodeId;
         });
@@ -2096,6 +2461,15 @@
         if (state.recording && state.recording.episodeId === action.episodeId) {
           recordingRequestSeq++;
           cancelVoiceRecording(true);
+        }
+        if (state.videoBuild && state.videoBuild.episodeId === action.episodeId) {
+          cancelVideoBuild(true);
+        }
+        if (state.builtVideo && state.builtVideo.episodeId === action.episodeId) {
+          clearBuiltVideo();
+        }
+        if (state.buildError && state.buildError.episodeId === action.episodeId) {
+          state.buildError = null;
         }
         if (store) {
           try {
@@ -2359,6 +2733,11 @@
 
     window.addEventListener("hashchange", syncScreenFromHash);
     window.addEventListener("popstate", syncScreenFromHash);
+    document.addEventListener("visibilitychange", function () {
+      if (document.visibilityState === "visible" && state.videoBuild) {
+        acquireScreenWakeLock();
+      }
+    });
   }
 
   // ---------- Startup ----------

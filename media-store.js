@@ -125,6 +125,20 @@
     });
   }
 
+  async function getMediaByKey(key) {
+    const db = await openDb();
+    return new Promise(function (resolve, reject) {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = function () {
+        resolve(req.result || null);
+      };
+      req.onerror = function () {
+        reject(req.error || new Error("Could not load media file."));
+      };
+    });
+  }
+
   async function getEpisodeMediaList(episodeId) {
     const db = await openDb();
     return new Promise(function (resolve, reject) {
@@ -478,6 +492,7 @@
     isQuotaError: isQuotaError,
     saveMediaRecord: saveMediaRecord,
     deleteMediaByKey: deleteMediaByKey,
+    getMediaByKey: getMediaByKey,
     getEpisodeMediaList: getEpisodeMediaList,
     getEpisodeMediaMap: getEpisodeMediaMap,
     deleteEpisodeMedia: deleteEpisodeMedia,
