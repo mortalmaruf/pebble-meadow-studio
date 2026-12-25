@@ -84,11 +84,25 @@
     currentFixRequest: "",
     pendingMediaPick: null,
     pendingConfirm: null,
-    recording: null
+    recording: null,
+    isRequestingMic: false,
+    isSavingEpisode: false,
+    isHandlingConfirm: false
   };
 
   let toastTimer = null;
   let activeObjectUrls = [];
+  let navSeq = 0;
+  let episodeRenderSeq = 0;
+  let recordingRequestSeq = 0;
+
+  function isSafeRelativeAssetUrl(url) {
+    if (typeof url !== "string") return false;
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    // Allow only local relative paths inside ./assets/ with no path traversal or protocols
+    return /^\.\/assets\/[a-zA-Z0-9._-]+$/.test(trimmed);
+  }
 
   // ---------- Object URL Hygiene ----------
 
@@ -136,22 +150,45 @@
   }
 
   function saveEpisodes() {
-    safeWriteStorage(STORAGE_KEYS.EPISODES, state.episodes);
+    return safeWriteStorage(STORAGE_KEYS.EPISODES, state.episodes);
   }
 
   function isValidSeriesBible(obj) {
-    return (
-      obj &&
-      typeof obj === "object" &&
-      typeof obj.world === "string" &&
-      Array.isArray(obj.places) &&
-      Array.isArray(obj.mainCharacters) &&
-      Array.isArray(obj.supportingCharacters) &&
-      Array.isArray(obj.lessons) &&
-      typeof obj.narrator === "string" &&
-      typeof obj.artRules === "string" &&
-      typeof obj.musicRule === "string"
-    );
+    if (
+      !obj ||
+      typeof obj !== "object" ||
+      typeof obj.world !== "string" ||
+      !Array.isArray(obj.places) ||
+      !Array.isArray(obj.mainCharacters) ||
+      !Array.isArray(obj.supportingCharacters) ||
+      !Array.isArray(obj.lessons) ||
+      typeof obj.narrator !== "string" ||
+      typeof obj.artRules !== "string" ||
+      typeof obj.musicRule !== "string"
+    ) {
+      return false;
+    }
+
+    const placesOk = obj.places.every(function (p) {
+      return p && typeof p === "object" && typeof p.name === "string" && p.name.trim().length > 0;
+    });
+    const mainOk = obj.mainCharacters.every(function (c) {
+      return (
+        c &&
+        typeof c === "object" &&
+        typeof c.name === "string" &&
+        c.name.trim().length > 0 &&
+        typeof c.fixedVisualDescription === "string"
+      );
+    });
+    const suppOk = obj.supportingCharacters.every(function (c) {
+      return c && typeof c === "object" && typeof c.name === "string" && c.name.trim().length > 0;
+    });
+    const lessonsOk = obj.lessons.every(function (l) {
+      return typeof l === "string" && l.trim().length > 0;
+    });
+
+    return placesOk && mainOk && suppOk && lessonsOk;
   }
 
   async function loadDefaultSeriesBible() {
@@ -171,35 +208,46 @@
   }
 
   function normalizeStoredEpisodes(list) {
-    return list.map(function (ep, idx) {
-      const copy = Object.assign({}, ep);
-      if (!copy.id) {
-        copy.id = "ep-legacy-" + idx + "-" + Date.now();
-      }
-      if (!Array.isArray(copy.scenes)) {
-        copy.scenes = [];
-      } else {
-        copy.scenes = copy.scenes.map(function (scene, sIdx) {
-          return Object.assign(
-            {
-              sceneNumber: sIdx + 1,
-              durationSeconds: 6,
-              narration: "",
-              flowPrompt: "",
-              clipDone: false
-            },
-            scene,
-            { clipDone: Boolean(scene && scene.clipDone) }
-          );
-        });
-      }
-      if (!copy.totalSeconds && copy.scenes.length) {
-        copy.totalSeconds = copy.scenes.reduce(function (sum, s) {
-          return sum + (Number(s.durationSeconds) || 0);
-        }, 0);
-      }
-      return copy;
-    });
+    if (!Array.isArray(list)) return [];
+    const seenIds = {};
+    return list
+      .filter(function (ep) {
+        return ep && typeof ep === "object" && !Array.isArray(ep);
+      })
+      .map(function (ep, idx) {
+        const copy = Object.assign({}, ep);
+        if (!copy.id || typeof copy.id !== "string" || seenIds[copy.id]) {
+          copy.id = "ep-legacy-" + idx + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5);
+        }
+        seenIds[copy.id] = true;
+        if (!Array.isArray(copy.scenes)) {
+          copy.scenes = [];
+        } else {
+          copy.scenes = copy.scenes
+            .filter(function (scene) {
+              return scene && typeof scene === "object";
+            })
+            .map(function (scene, sIdx) {
+              return Object.assign(
+                {
+                  sceneNumber: sIdx + 1,
+                  durationSeconds: 6,
+                  narration: "",
+                  flowPrompt: "",
+                  clipDone: false
+                },
+                scene,
+                { clipDone: Boolean(scene && scene.clipDone) }
+              );
+            });
+        }
+        if (!copy.totalSeconds && copy.scenes.length) {
+          copy.totalSeconds = copy.scenes.reduce(function (sum, s) {
+            return sum + (Number(s.durationSeconds) || 0);
+          }, 0);
+        }
+        return copy;
+      });
   }
 
   async function refreshMediaSummary() {
@@ -339,15 +387,24 @@
   };
 
   async function showScreen(screenName, updateHash, episodeId) {
+    const myNavToken = ++navSeq;
     const targetName = SCREEN_MAP[screenName] ? screenName : "home";
 
-    // Stop any active mic recording when leaving the Episode screen
-    if (state.recording && targetName !== "episode") {
-      cancelVoiceRecording(true);
-    }
+    // Always close any open confirmation modal when navigating (e.g. phone Back button)
+    closeConfirmModal();
 
+    // Stop any active or pending mic recording when leaving the Episode screen
     if (targetName !== "episode") {
+      recordingRequestSeq++;
+      state.isRequestingMic = false;
+      if (state.recording) {
+        cancelVoiceRecording(true);
+      }
       revokeAllObjectUrls();
+    } else if (episodeId && state.recording && state.recording.episodeId !== episodeId) {
+      recordingRequestSeq++;
+      state.isRequestingMic = false;
+      cancelVoiceRecording(true);
     }
 
     state.currentScreen = targetName;
@@ -356,6 +413,7 @@
       prepareNewEpisodeScreen();
     } else if (targetName === "episodes") {
       await refreshMediaSummary();
+      if (myNavToken !== navSeq) return;
       renderEpisodes();
     } else if (targetName === "episode") {
       if (episodeId) {
@@ -368,8 +426,16 @@
       }
       state.quotaErrorMessage = "";
       await refreshActiveEpisodeMedia(ep.id);
-      renderEpisodeDetail(ep);
+      if (myNavToken !== navSeq) return;
+      const stillExists = getEpisodeById(ep.id);
+      if (!stillExists) {
+        showScreen("episodes", updateHash);
+        return;
+      }
+      renderEpisodeDetail(stillExists);
     }
+
+    if (myNavToken !== navSeq) return;
 
     Object.keys(SCREEN_MAP).forEach(function (name) {
       const el = document.getElementById(SCREEN_MAP[name]);
@@ -402,15 +468,29 @@
   function syncScreenFromHash() {
     const rawHash = window.location.hash.replace(/^#/, "");
     if (rawHash.startsWith("episode/")) {
-      const epId = decodeURIComponent(rawHash.slice("episode/".length));
-      if (getEpisodeById(epId)) {
+      let epId = "";
+      try {
+        epId = decodeURIComponent(rawHash.slice("episode/".length));
+      } catch (_err) {
+        epId = "";
+      }
+      if (epId && getEpisodeById(epId)) {
+        if (state.currentScreen === "episode" && state.activeEpisodeId === epId) {
+          closeConfirmModal();
+          return;
+        }
         showScreen("episode", false, epId);
         return;
       }
       showScreen("episodes", false);
       return;
     }
-    showScreen(SCREEN_MAP[rawHash] ? rawHash : "home", false);
+    const target = SCREEN_MAP[rawHash] ? rawHash : "home";
+    if (state.currentScreen === target) {
+      closeConfirmModal();
+      return;
+    }
+    showScreen(target, false);
   }
 
   // ---------- Rendering: Series Bible (Part 1) ----------
@@ -446,7 +526,7 @@
       const card = createEl("article", "character-card");
       const top = createEl("div", "character-card__top");
 
-      if (char.image) {
+      if (isSafeRelativeAssetUrl(char.image)) {
         const img = document.createElement("img");
         img.src = char.image;
         img.alt = char.name;
@@ -724,6 +804,7 @@
   }
 
   function handleCheckAndSaveAnswer() {
+    if (state.isSavingEpisode) return;
     const builder = window.PebbleEpisodeBuilder;
     const input = document.getElementById("gemini-answer-input");
     if (!builder || !input) return;
@@ -739,24 +820,54 @@
       return;
     }
 
-    hideValidationErrors();
-    state.episodes.push(result.episode);
-    saveEpisodes();
-    renderEpisodes();
+    state.isSavingEpisode = true;
+    try {
+      hideValidationErrors();
+      state.episodes.push(result.episode);
+      const saved = saveEpisodes();
+      if (!saved) {
+        state.episodes.pop();
+        return;
+      }
+      renderEpisodes();
 
-    input.value = "";
-    showToast("Episode saved!");
-    showScreen("episode", true, result.episode.id);
+      input.value = "";
+      showToast("Episode saved!");
+      showScreen("episode", true, result.episode.id);
+    } finally {
+      window.setTimeout(function () {
+        state.isSavingEpisode = false;
+      }, 350);
+    }
   }
 
   // ---------- Part 3: Media Actions (Clips, Voices, Recording, Music) ----------
 
-  async function rerenderActiveEpisodeKeepingScroll() {
-    const ep = getEpisodeById(state.activeEpisodeId);
+  async function rerenderActiveEpisodeKeepingScroll(expectedEpisodeId) {
+    const myRenderToken = ++episodeRenderSeq;
+    const targetId = expectedEpisodeId || state.activeEpisodeId;
+    if (state.currentScreen !== "episode" || !targetId || state.activeEpisodeId !== targetId) {
+      await refreshMediaSummary();
+      renderEpisodes();
+      return;
+    }
+
+    const ep = getEpisodeById(targetId);
     if (!ep) return;
     const scrollY = window.scrollY;
     await refreshActiveEpisodeMedia(ep.id);
-    renderEpisodeDetail(ep);
+
+    if (
+      myRenderToken !== episodeRenderSeq ||
+      state.currentScreen !== "episode" ||
+      state.activeEpisodeId !== ep.id
+    ) {
+      return;
+    }
+
+    const stillExists = getEpisodeById(ep.id);
+    if (!stillExists) return;
+    renderEpisodeDetail(stillExists);
     renderEpisodes();
     window.scrollTo(0, scrollY);
   }
@@ -767,10 +878,12 @@
       state.quotaErrorMessage =
         "Your phone is out of browser storage space! Please delete media from an older episode or free up space on your phone, then try again.";
       showToast("Phone is out of storage space!", true);
-      const ep = getEpisodeById(state.activeEpisodeId);
-      if (ep) {
-        renderEpisodeDetail(ep);
-        window.scrollTo({ top: 0, behavior: "smooth" });
+      if (state.currentScreen === "episode") {
+        const ep = getEpisodeById(state.activeEpisodeId);
+        if (ep) {
+          renderEpisodeDetail(ep);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
       }
       return;
     }
@@ -778,7 +891,7 @@
   }
 
   function triggerClipPick(episodeId, sceneIndex) {
-    state.pendingMediaPick = { episodeId: episodeId, sceneIndex: sceneIndex };
+    state.pendingMediaPick = { kind: "clip", episodeId: episodeId, sceneIndex: sceneIndex };
     const input = document.getElementById("clip-file-input");
     if (input) {
       input.value = "";
@@ -788,17 +901,22 @@
 
   async function handleClipFileSelected(file) {
     const pick = state.pendingMediaPick;
+    state.pendingMediaPick = null;
     const store = window.PebbleMediaStore;
-    if (!file || !pick || !store) return;
+    if (!file || !pick || pick.kind !== "clip" || !store) return;
 
     const ep = getEpisodeById(pick.episodeId);
     if (!ep || !ep.scenes[pick.sceneIndex]) return;
 
     try {
       const meta = await store.inspectVideoFile(file);
+      // Re-check episode still exists after async metadata load so deleted episodes get zero orphan blobs
+      const liveEp = getEpisodeById(pick.episodeId);
+      if (!liveEp || !liveEp.scenes[pick.sceneIndex]) return;
+
       const record = {
-        key: store.makeClipKey(ep.id, pick.sceneIndex),
-        episodeId: ep.id,
+        key: store.makeClipKey(liveEp.id, pick.sceneIndex),
+        episodeId: liveEp.id,
         kind: "clip",
         sceneIndex: pick.sceneIndex,
         blob: file,
@@ -816,11 +934,13 @@
       state.quotaErrorMessage = "";
 
       // Automatically tick "Clip done" when a clip is added
-      ep.scenes[pick.sceneIndex].clipDone = true;
+      liveEp.scenes[pick.sceneIndex].clipDone = true;
       saveEpisodes();
 
-      await rerenderActiveEpisodeKeepingScroll();
-      showToast("Scene " + (pick.sceneIndex + 1) + " clip saved!");
+      await rerenderActiveEpisodeKeepingScroll(liveEp.id);
+      if (state.currentScreen === "episode" && state.activeEpisodeId === liveEp.id) {
+        showToast("Scene " + (pick.sceneIndex + 1) + " clip saved!");
+      }
     } catch (err) {
       handleStorageError(err, "Could not add that video clip.");
     }
@@ -835,15 +955,15 @@
       await store.deleteMediaByKey(store.makeClipKey(ep.id, sceneIndex));
       ep.scenes[sceneIndex].clipDone = false;
       saveEpisodes();
-      await rerenderActiveEpisodeKeepingScroll();
+      await rerenderActiveEpisodeKeepingScroll(ep.id);
       showToast("Scene " + (sceneIndex + 1) + " clip removed.");
-    } catch (err) {
+    } catch (_err) {
       showToast("Could not remove clip.", true);
     }
   }
 
   function triggerVoicePick(episodeId, sceneIndex) {
-    state.pendingMediaPick = { episodeId: episodeId, sceneIndex: sceneIndex };
+    state.pendingMediaPick = { kind: "voice", episodeId: episodeId, sceneIndex: sceneIndex };
     const input = document.getElementById("voice-file-input");
     if (input) {
       input.value = "";
@@ -853,17 +973,21 @@
 
   async function handleVoiceFileSelected(file) {
     const pick = state.pendingMediaPick;
+    state.pendingMediaPick = null;
     const store = window.PebbleMediaStore;
-    if (!file || !pick || !store) return;
+    if (!file || !pick || pick.kind !== "voice" || !store) return;
 
     const ep = getEpisodeById(pick.episodeId);
     if (!ep || !ep.scenes[pick.sceneIndex]) return;
 
     try {
       const meta = await store.inspectAudioBlob(file);
+      const liveEp = getEpisodeById(pick.episodeId);
+      if (!liveEp || !liveEp.scenes[pick.sceneIndex]) return;
+
       const record = {
-        key: store.makeVoiceKey(ep.id, pick.sceneIndex),
-        episodeId: ep.id,
+        key: store.makeVoiceKey(liveEp.id, pick.sceneIndex),
+        episodeId: liveEp.id,
         kind: "voice",
         sceneIndex: pick.sceneIndex,
         blob: file,
@@ -877,8 +1001,10 @@
 
       await store.saveMediaRecord(record);
       state.quotaErrorMessage = "";
-      await rerenderActiveEpisodeKeepingScroll();
-      showToast("Scene " + (pick.sceneIndex + 1) + " voice saved!");
+      await rerenderActiveEpisodeKeepingScroll(liveEp.id);
+      if (state.currentScreen === "episode" && state.activeEpisodeId === liveEp.id) {
+        showToast("Scene " + (pick.sceneIndex + 1) + " voice saved!");
+      }
     } catch (err) {
       handleStorageError(err, "Could not add that voice file.");
     }
@@ -891,7 +1017,7 @@
 
     try {
       await store.deleteMediaByKey(store.makeVoiceKey(ep.id, sceneIndex));
-      await rerenderActiveEpisodeKeepingScroll();
+      await rerenderActiveEpisodeKeepingScroll(ep.id);
       showToast("Scene " + (sceneIndex + 1) + " voice removed.");
     } catch (_err) {
       showToast("Could not remove voice.", true);
@@ -925,7 +1051,19 @@
     return mins + ":" + (rem < 10 ? "0" + rem : String(rem));
   }
 
+  function stopStreamTracks(stream) {
+    if (!stream || typeof stream.getTracks !== "function") return;
+    stream.getTracks().forEach(function (track) {
+      try {
+        track.stop();
+      } catch (_err) {
+        // Ignore
+      }
+    });
+  }
+
   async function startVoiceRecording(episodeId, sceneIndex) {
+    if (state.isRequestingMic) return;
     if (state.recording) {
       cancelVoiceRecording(true);
     }
@@ -939,8 +1077,24 @@
       return;
     }
 
+    const myReqSeq = ++recordingRequestSeq;
+    state.isRequestingMic = true;
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.isRequestingMic = false;
+
+      // If user navigated away or triggered a newer recording while permission prompt was open, release mic immediately
+      if (
+        myReqSeq !== recordingRequestSeq ||
+        state.currentScreen !== "episode" ||
+        state.activeEpisodeId !== episodeId ||
+        !getEpisodeById(episodeId)
+      ) {
+        stopStreamTracks(stream);
+        return;
+      }
+
       const mimeType = pickRecorderMimeType();
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
 
@@ -961,14 +1115,25 @@
         }
       };
 
+      recorder.onerror = function () {
+        if (recState.timerId) {
+          window.clearInterval(recState.timerId);
+          recState.timerId = null;
+        }
+        stopStreamTracks(recState.stream);
+        if (state.recording === recState) {
+          state.recording = null;
+        }
+        showToast("Recording stopped due to a microphone error.", true);
+        rerenderActiveEpisodeKeepingScroll(recState.episodeId);
+      };
+
       recorder.onstop = async function () {
         if (recState.timerId) {
           window.clearInterval(recState.timerId);
           recState.timerId = null;
         }
-        recState.stream.getTracks().forEach(function (track) {
-          track.stop();
-        });
+        stopStreamTracks(recState.stream);
 
         const wasCancelled = recState.cancelled;
         const elapsedSec = Math.max(0.1, (performance.now() - recState.startedAt) / 1000);
@@ -977,8 +1142,13 @@
         }
 
         if (wasCancelled) {
-          if (state.currentScreen === "episode") {
-            await rerenderActiveEpisodeKeepingScroll();
+          // Only re-render if still viewing the same episode and no new recording replaced this one
+          if (
+            state.currentScreen === "episode" &&
+            state.activeEpisodeId === recState.episodeId &&
+            !state.recording
+          ) {
+            await rerenderActiveEpisodeKeepingScroll(recState.episodeId);
           }
           return;
         }
@@ -988,12 +1158,21 @@
         const store = window.PebbleMediaStore;
         if (!store) return;
 
+        if (!audioBlob || audioBlob.size === 0) {
+          showToast("Recording was too short. Please try again.", true);
+          await rerenderActiveEpisodeKeepingScroll(recState.episodeId);
+          return;
+        }
+
         try {
           const meta = await store.inspectAudioBlob(audioBlob, elapsedSec);
+          const liveEp = getEpisodeById(recState.episodeId);
+          if (!liveEp || !liveEp.scenes[recState.sceneIndex]) return;
+
           const finalDuration = meta.duration > 0 ? meta.duration : elapsedSec;
           const record = {
-            key: store.makeVoiceKey(recState.episodeId, recState.sceneIndex),
-            episodeId: recState.episodeId,
+            key: store.makeVoiceKey(liveEp.id, recState.sceneIndex),
+            episodeId: liveEp.id,
             kind: "voice",
             sceneIndex: recState.sceneIndex,
             blob: audioBlob,
@@ -1007,8 +1186,10 @@
 
           await store.saveMediaRecord(record);
           state.quotaErrorMessage = "";
-          await rerenderActiveEpisodeKeepingScroll();
-          showToast("Scene " + (recState.sceneIndex + 1) + " voice recorded!");
+          await rerenderActiveEpisodeKeepingScroll(liveEp.id);
+          if (state.currentScreen === "episode" && state.activeEpisodeId === liveEp.id) {
+            showToast("Scene " + (recState.sceneIndex + 1) + " voice recorded!");
+          }
         } catch (err) {
           handleStorageError(err, "Could not save voice recording.");
         }
@@ -1032,6 +1213,7 @@
         }
       }, 250);
     } catch (err) {
+      state.isRequestingMic = false;
       const msg =
         err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")
           ? "Microphone permission was blocked. Allow mic access in Chrome to record."
@@ -1050,17 +1232,16 @@
 
   function cancelVoiceRecording(silent) {
     if (!state.recording) return;
-    state.recording.cancelled = true;
-    if (state.recording.timerId) {
-      window.clearInterval(state.recording.timerId);
-      state.recording.timerId = null;
+    const rec = state.recording;
+    rec.cancelled = true;
+    if (rec.timerId) {
+      window.clearInterval(rec.timerId);
+      rec.timerId = null;
     }
-    if (state.recording.mediaRecorder.state !== "inactive") {
-      state.recording.mediaRecorder.stop();
+    if (rec.mediaRecorder.state !== "inactive") {
+      rec.mediaRecorder.stop();
     } else {
-      state.recording.stream.getTracks().forEach(function (track) {
-        track.stop();
-      });
+      stopStreamTracks(rec.stream);
       state.recording = null;
     }
     if (!silent) {
@@ -1071,7 +1252,7 @@
   // ---------- Episode Music ----------
 
   function triggerMusicPick(episodeId) {
-    state.pendingMediaPick = { episodeId: episodeId, sceneIndex: null };
+    state.pendingMediaPick = { kind: "music", episodeId: episodeId, sceneIndex: null };
     const input = document.getElementById("music-file-input");
     if (input) {
       input.value = "";
@@ -1081,17 +1262,21 @@
 
   async function handleMusicFileSelected(file) {
     const pick = state.pendingMediaPick;
+    state.pendingMediaPick = null;
     const store = window.PebbleMediaStore;
-    if (!file || !pick || !store) return;
+    if (!file || !pick || pick.kind !== "music" || !store) return;
 
     const ep = getEpisodeById(pick.episodeId);
     if (!ep) return;
 
     try {
       const meta = await store.inspectAudioBlob(file);
+      const liveEp = getEpisodeById(pick.episodeId);
+      if (!liveEp) return;
+
       const record = {
-        key: store.makeMusicKey(ep.id),
-        episodeId: ep.id,
+        key: store.makeMusicKey(liveEp.id),
+        episodeId: liveEp.id,
         kind: "music",
         sceneIndex: null,
         blob: file,
@@ -1104,8 +1289,10 @@
 
       await store.saveMediaRecord(record);
       state.quotaErrorMessage = "";
-      await rerenderActiveEpisodeKeepingScroll();
-      showToast("Music file added!");
+      await rerenderActiveEpisodeKeepingScroll(liveEp.id);
+      if (state.currentScreen === "episode" && state.activeEpisodeId === liveEp.id) {
+        showToast("Music file added!");
+      }
     } catch (err) {
       handleStorageError(err, "Could not add that music file.");
     }
@@ -1116,7 +1303,7 @@
     if (!store) return;
     try {
       await store.deleteMediaByKey(store.makeMusicKey(episodeId));
-      await rerenderActiveEpisodeKeepingScroll();
+      await rerenderActiveEpisodeKeepingScroll(episodeId);
       showToast("Music removed.");
     } catch (_err) {
       showToast("Could not remove music.", true);
@@ -1306,6 +1493,15 @@
         audioEl.preload = "metadata";
         audioEl.className = "audio-preview";
         audioEl.src = createManagedObjectUrl(media.music.blob);
+        if (store && (!media.music.duration || media.music.duration <= 0)) {
+          audioEl.addEventListener("loadedmetadata", function () {
+            if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+              media.music.duration = audioEl.duration;
+              store.saveMediaRecord(media.music).catch(function () {});
+              rerenderActiveEpisodeKeepingScroll(ep.id);
+            }
+          });
+        }
         musicCard.appendChild(audioEl);
       }
 
@@ -1567,6 +1763,15 @@
           audioEl.preload = "metadata";
           audioEl.className = "audio-preview";
           audioEl.src = createManagedObjectUrl(voiceRec.blob);
+          if (store && (!voiceRec.duration || voiceRec.duration <= 0)) {
+            audioEl.addEventListener("loadedmetadata", function () {
+              if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+                voiceRec.duration = audioEl.duration;
+                store.saveMediaRecord(voiceRec).catch(function () {});
+                rerenderActiveEpisodeKeepingScroll(ep.id);
+              }
+            });
+          }
           voiceSec.appendChild(audioEl);
         }
 
@@ -1633,7 +1838,7 @@
       refPrompts.forEach(function (item) {
         const card = createEl("article", "character-card");
         const top = createEl("div", "character-card__top");
-        if (item.image) {
+        if (isSafeRelativeAssetUrl(item.image)) {
           const img = document.createElement("img");
           img.src = item.image;
           img.alt = item.name;
@@ -1719,7 +1924,7 @@
     container.appendChild(stack);
   }
 
-  // ---------- Confirmation Modal (Delete Episode OR Delete Episode Media) ----------
+  // ---------- Confirmation Modal (Delete Episode, Delete Media, OR Safe Import) ----------
 
   function openConfirmModal(options) {
     const modal = document.getElementById("confirm-modal");
@@ -1771,55 +1976,147 @@
     });
   }
 
+  function mergeEpisodesSafely(existingList, incomingList) {
+    const merged = existingList.slice();
+    const indexById = {};
+    merged.forEach(function (ep, idx) {
+      if (ep && ep.id) indexById[ep.id] = idx;
+    });
+
+    let added = 0;
+    let updated = 0;
+    incomingList.forEach(function (ep) {
+      if (ep && ep.id && Object.prototype.hasOwnProperty.call(indexById, ep.id)) {
+        merged[indexById[ep.id]] = ep;
+        updated++;
+      } else if (ep) {
+        indexById[ep.id] = merged.length;
+        merged.push(ep);
+        added++;
+      }
+    });
+
+    return { merged: merged, added: added, updated: updated };
+  }
+
+  async function applyValidatedImport(importPayload) {
+    let summaryParts = [];
+
+    if (importPayload.seriesBible) {
+      const ok = safeWriteStorage(STORAGE_KEYS.SERIES_BIBLE, importPayload.seriesBible);
+      if (!ok) return;
+      state.seriesBible = importPayload.seriesBible;
+      summaryParts.push("series bible updated");
+    }
+
+    if (importPayload.episodes) {
+      const result = mergeEpisodesSafely(state.episodes, importPayload.episodes);
+      const prevEpisodes = state.episodes;
+      state.episodes = result.merged;
+      const ok = saveEpisodes();
+      if (!ok) {
+        state.episodes = prevEpisodes;
+        return;
+      }
+      if (result.added > 0 || result.updated > 0) {
+        summaryParts.push(
+          result.added + " added, " + result.updated + " updated (existing episodes kept)"
+        );
+      } else {
+        summaryParts.push("all existing episodes kept");
+      }
+    }
+
+    renderSeriesBible();
+    await refreshMediaSummary();
+    renderEpisodes();
+    if (state.currentScreen === "new-episode") {
+      prepareNewEpisodeScreen();
+    } else if (state.currentScreen === "episode") {
+      const ep = getEpisodeById(state.activeEpisodeId);
+      if (ep) {
+        await refreshActiveEpisodeMedia(ep.id);
+        renderEpisodeDetail(ep);
+      } else {
+        showScreen("episodes", true);
+      }
+    }
+    showToast(
+      summaryParts.length
+        ? "Backup imported: " + summaryParts.join("; ") + "!"
+        : "Backup imported and saved!"
+    );
+  }
+
   async function handleConfirmAccept() {
+    if (state.isHandlingConfirm) return;
     const action = state.pendingConfirm;
     closeConfirmModal();
     if (!action) return;
 
+    state.isHandlingConfirm = true;
     const store = window.PebbleMediaStore;
 
-    if (action.type === "delete-episode") {
-      if (store) {
-        try {
-          await store.deleteEpisodeMedia(action.episodeId);
-        } catch (_err) {
-          // Continue removing story even if media store fails
-        }
+    try {
+      if (action.type === "import-backup") {
+        await applyValidatedImport(action.payload);
+        return;
       }
-      state.episodes = state.episodes.filter(function (ep) {
-        return ep.id !== action.episodeId;
-      });
-      saveEpisodes();
-      await refreshMediaSummary();
-      renderEpisodes();
-      showToast("Episode deleted.");
 
-      if (state.currentScreen === "episode" && state.activeEpisodeId === action.episodeId) {
-        state.activeEpisodeId = null;
-        showScreen("episodes", true);
-      }
-      return;
-    }
-
-    if (action.type === "delete-media") {
-      const ep = getEpisodeById(action.episodeId);
-      if (store) {
-        try {
-          await store.deleteEpisodeMedia(action.episodeId);
-        } catch (_err) {
-          showToast("Could not delete episode media.", true);
-          return;
+      if (action.type === "delete-episode") {
+        if (state.recording && state.recording.episodeId === action.episodeId) {
+          recordingRequestSeq++;
+          cancelVoiceRecording(true);
         }
-      }
-      if (ep && Array.isArray(ep.scenes)) {
-        ep.scenes.forEach(function (scene) {
-          scene.clipDone = false;
+        state.episodes = state.episodes.filter(function (ep) {
+          return ep.id !== action.episodeId;
         });
         saveEpisodes();
+
+        if (store) {
+          try {
+            await store.deleteEpisodeMedia(action.episodeId);
+          } catch (_err) {
+            // Story already removed
+          }
+        }
+        await refreshMediaSummary();
+        renderEpisodes();
+        showToast("Episode deleted.");
+
+        if (state.currentScreen === "episode" && state.activeEpisodeId === action.episodeId) {
+          state.activeEpisodeId = null;
+          showScreen("episodes", true);
+        }
+        return;
       }
-      state.quotaErrorMessage = "";
-      await rerenderActiveEpisodeKeepingScroll();
-      showToast("Episode media deleted. Story kept!");
+
+      if (action.type === "delete-media") {
+        const ep = getEpisodeById(action.episodeId);
+        if (state.recording && state.recording.episodeId === action.episodeId) {
+          recordingRequestSeq++;
+          cancelVoiceRecording(true);
+        }
+        if (store) {
+          try {
+            await store.deleteEpisodeMedia(action.episodeId);
+          } catch (_err) {
+            showToast("Could not delete episode media.", true);
+            return;
+          }
+        }
+        if (ep && Array.isArray(ep.scenes)) {
+          ep.scenes.forEach(function (scene) {
+            scene.clipDone = false;
+          });
+          saveEpisodes();
+        }
+        state.quotaErrorMessage = "";
+        await rerenderActiveEpisodeKeepingScroll(action.episodeId);
+        showToast("Episode media deleted. Story kept!");
+      }
+    } finally {
+      state.isHandlingConfirm = false;
     }
   }
 
@@ -1860,54 +2157,68 @@
     reader.onload = async function () {
       try {
         const parsed = JSON.parse(String(reader.result || ""));
-        let updatedBible = false;
-        let updatedEpisodes = false;
+        let incomingBible = null;
+        let incomingEpisodes = null;
 
         if (parsed && typeof parsed === "object" && ("seriesBible" in parsed || "episodes" in parsed)) {
           if (parsed.seriesBible !== undefined) {
             if (!isValidSeriesBible(parsed.seriesBible)) {
               throw new Error("Series bible data is incomplete.");
             }
-            state.seriesBible = parsed.seriesBible;
-            safeWriteStorage(STORAGE_KEYS.SERIES_BIBLE, state.seriesBible);
-            updatedBible = true;
+            incomingBible = parsed.seriesBible;
           }
 
           if (parsed.episodes !== undefined) {
             if (!Array.isArray(parsed.episodes)) {
               throw new Error("Episodes list must be an array.");
             }
-            state.episodes = normalizeStoredEpisodes(parsed.episodes);
-            saveEpisodes();
-            updatedEpisodes = true;
+            incomingEpisodes = normalizeStoredEpisodes(parsed.episodes);
           }
         } else if (isValidSeriesBible(parsed)) {
-          state.seriesBible = parsed;
-          safeWriteStorage(STORAGE_KEYS.SERIES_BIBLE, state.seriesBible);
-          updatedBible = true;
+          incomingBible = parsed;
         } else {
           throw new Error("This file is not a Pebble Meadow backup.");
         }
 
-        if (!updatedBible && !updatedEpisodes) {
+        if (!incomingBible && !incomingEpisodes) {
           throw new Error("Nothing to import in this file.");
         }
 
-        renderSeriesBible();
-        await refreshMediaSummary();
-        renderEpisodes();
-        if (state.currentScreen === "new-episode") {
-          prepareNewEpisodeScreen();
-        } else if (state.currentScreen === "episode") {
-          const ep = getEpisodeById(state.activeEpisodeId);
-          if (ep) {
-            await refreshActiveEpisodeMedia(ep.id);
-            renderEpisodeDetail(ep);
-          } else {
-            showScreen("episodes", true);
-          }
+        const importPayload = {
+          seriesBible: incomingBible,
+          episodes: incomingEpisodes
+        };
+
+        // Never silently overwrite existing episodes or bible without asking
+        if (state.episodes.length > 0 && (incomingEpisodes || incomingBible)) {
+          const incomingCount = incomingEpisodes ? incomingEpisodes.length : 0;
+          const desc = incomingEpisodes
+            ? "This backup has " +
+              incomingCount +
+              " episode" +
+              (incomingCount === 1 ? "" : "s") +
+              ". Importing will merge them with your " +
+              state.episodes.length +
+              " saved episode" +
+              (state.episodes.length === 1 ? "" : "s") +
+              " so none of your current episodes are deleted."
+            : "This file will update your saved Series bible. Your " +
+              state.episodes.length +
+              " saved episode" +
+              (state.episodes.length === 1 ? "" : "s") +
+              " will stay untouched.";
+
+          openConfirmModal({
+            type: "import-backup",
+            payload: importPayload,
+            title: "Import backup?",
+            text: desc,
+            confirmLabel: "Yes, import"
+          });
+          return;
         }
-        showToast("Backup imported and saved!");
+
+        await applyValidatedImport(importPayload);
       } catch (err) {
         showToast("Import failed: " + (err && err.message ? err.message : "Invalid JSON file."), true);
       }
@@ -2047,6 +2358,7 @@
     }
 
     window.addEventListener("hashchange", syncScreenFromHash);
+    window.addEventListener("popstate", syncScreenFromHash);
   }
 
   // ---------- Startup ----------

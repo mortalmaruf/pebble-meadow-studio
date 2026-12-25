@@ -1702,6 +1702,24 @@ img {
   display: none !important;
 }
 
+/* Prevent horizontal overflow on very long unbroken text/hashtags/titles */
+.sub-title,
+.episode-card__title,
+.episode-card__summary,
+.bible-section__body,
+.oak-quote,
+.meta-pill,
+.fixed-quote,
+.pick-box__value,
+.info-item__name,
+.info-item__desc,
+.fix-box__list li,
+.modal-sheet__text,
+.toast {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 @media (min-width: 520px) {
   body {
     padding: 18px 12px;

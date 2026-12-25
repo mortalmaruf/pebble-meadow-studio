@@ -353,6 +353,25 @@
       }
     }
 
+    // 4. Fallback: handle an unmatched '{' in surrounding prose before the real JSON object
+    let searchFrom = 0;
+    while (searchFrom < text.length) {
+      const braceIdx = text.indexOf("{", searchFrom);
+      if (braceIdx === -1) break;
+      const subCandidates = extractBalancedJsonObjects(text.slice(braceIdx));
+      for (let j = 0; j < subCandidates.length; j++) {
+        try {
+          const parsed = JSON.parse(subCandidates[j]);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            return { ok: true, data: parsed };
+          }
+        } catch (_subErr) {
+          // Keep searching
+        }
+      }
+      searchFrom = braceIdx + 1;
+    }
+
     return {
       ok: false,
       error:
@@ -462,6 +481,8 @@
     const rawScenes = Array.isArray(data.scenes) ? data.scenes : null;
     const normalizedScenes = [];
     let totalSeconds = 0;
+    let numericTotalSeconds = 0;
+    let numericSceneCount = 0;
     let allDurationsValid = true;
 
     if (!rawScenes || rawScenes.length === 0) {
@@ -492,8 +513,14 @@
             "Scene " + num + " is " + durationNum + " seconds long. Every scene must be 4, 6, or 8 seconds."
           );
           allDurationsValid = false;
+          if (durationNum > 0 && Number.isFinite(durationNum)) {
+            numericTotalSeconds += durationNum;
+            numericSceneCount++;
+          }
         } else {
           totalSeconds += durationNum;
+          numericTotalSeconds += durationNum;
+          numericSceneCount++;
         }
 
         const narration = typeof scene.narration === "string" ? scene.narration.trim() : "";
@@ -536,10 +563,14 @@
         });
       });
 
-      if (allDurationsValid && (totalSeconds < MIN_TOTAL_SECONDS || totalSeconds > MAX_TOTAL_SECONDS)) {
+      const checkedTotal = allDurationsValid ? totalSeconds : numericTotalSeconds;
+      if (
+        numericSceneCount > 0 &&
+        (checkedTotal < MIN_TOTAL_SECONDS || checkedTotal > MAX_TOTAL_SECONDS)
+      ) {
         errors.push(
           "Total episode time is " +
-            totalSeconds +
+            checkedTotal +
             " seconds. It must be between " +
             MIN_TOTAL_SECONDS +
             " and " +

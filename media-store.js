@@ -272,21 +272,33 @@
       video.playsInline = true;
 
       let settled = false;
+      function cleanup() {
+        window.clearTimeout(timer);
+        video.onloadedmetadata = null;
+        video.onerror = null;
+        video.removeAttribute("src");
+        try {
+          video.load();
+        } catch (_err) {
+          // Ignore
+        }
+        URL.revokeObjectURL(url);
+      }
+
       const timer = window.setTimeout(function () {
         if (settled) return;
         settled = true;
-        URL.revokeObjectURL(url);
+        cleanup();
         reject(new Error("Could not read this video file. Please pick an MP4 or WebM video."));
-      }, 8000);
+      }, 20000);
 
       video.onloadedmetadata = function () {
         if (settled) return;
         settled = true;
-        window.clearTimeout(timer);
-        const duration = Number.isFinite(video.duration) ? video.duration : 0;
+        const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
         const width = video.videoWidth || 0;
         const height = video.videoHeight || 0;
-        URL.revokeObjectURL(url);
+        cleanup();
         resolve({
           duration: duration,
           width: width,
@@ -298,13 +310,59 @@
       video.onerror = function () {
         if (settled) return;
         settled = true;
-        window.clearTimeout(timer);
-        URL.revokeObjectURL(url);
+        cleanup();
         reject(new Error("That file could not be opened as a video."));
       };
 
       video.src = url;
+      if (typeof video.load === "function") {
+        video.load();
+      }
     });
+  }
+
+  async function parseWavDurationFast(blob) {
+    try {
+      if (!blob || blob.size < 44) return null;
+      const headSize = Math.min(blob.size, 65536);
+      const buf = await blob.slice(0, headSize).arrayBuffer();
+      const view = new DataView(buf);
+      // Check "RIFF" ... "WAVE"
+      if (
+        view.getUint32(0, false) !== 0x52494646 ||
+        view.getUint32(8, false) !== 0x57415645
+      ) {
+        return null;
+      }
+
+      let offset = 12;
+      let byteRate = 0;
+      let dataSize = 0;
+
+      while (offset + 8 <= view.byteLength) {
+        const chunkId = view.getUint32(offset, false);
+        const chunkSize = view.getUint32(offset + 4, true);
+        if (chunkId === 0x666d7420 && offset + 8 + 16 <= view.byteLength) {
+          // "fmt "
+          byteRate = view.getUint32(offset + 16, true);
+        } else if (chunkId === 0x64617461) {
+          // "data"
+          dataSize = chunkSize;
+          break;
+        }
+        offset += 8 + chunkSize + (chunkSize % 2);
+      }
+
+      if (byteRate > 0 && dataSize > 0) {
+        const dur = dataSize / byteRate;
+        if (Number.isFinite(dur) && dur > 0) {
+          return dur;
+        }
+      }
+    } catch (_err) {
+      // Fall through to browser audio inspection
+    }
+    return null;
   }
 
   async function decodeAudioDurationFallback(blob) {
@@ -330,6 +388,12 @@
   }
 
   async function inspectAudioBlob(blob, fallbackDurationSec) {
+    // Fast, zero-decoder path for PCM WAV files (avoids browser media-player pool limits)
+    const wavDuration = await parseWavDurationFast(blob);
+    if (wavDuration !== null) {
+      return { duration: wavDuration };
+    }
+
     const metaDuration = await new Promise(function (resolve) {
       const url = URL.createObjectURL(blob);
       const audio = document.createElement("audio");
@@ -343,6 +407,12 @@
         audio.onloadedmetadata = null;
         audio.ondurationchange = null;
         audio.onerror = null;
+        audio.removeAttribute("src");
+        try {
+          audio.load();
+        } catch (_err) {
+          // Ignore
+        }
         URL.revokeObjectURL(url);
         resolve(val);
       }
